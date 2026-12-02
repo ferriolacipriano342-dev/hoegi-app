@@ -111,22 +111,122 @@ BASE_FONT_PX = FONT_SCALE_MAP.get(st.session_state["font_mode"], 16.5)
 st.markdown(
     f"""
     <style>
-        html, body, [data-testid="stAppViewContainer"], .main {{
+        html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"], .main {{
             overflow-x: hidden !important;
             background-color: #f4f7fb !important;
+            color: #0f172a !important;
             font-size: {BASE_FONT_PX}px;
+            color-scheme: light !important;
         }}
         .block-container {{
             max-width: 920px !important;
-            padding-top: 0.9rem !important;
+            padding-top: 3.4rem !important;
             padding-bottom: 3rem !important;
             padding-left: 0.75rem !important;
             padding-right: 0.75rem !important;
             overflow-x: hidden !important;
         }}
         header[data-testid="stHeader"] {{
-            background: rgba(244, 247, 251, 0.85) !important;
+            background: rgba(244, 247, 251, 0.92) !important;
             backdrop-filter: blur(8px);
+            border-bottom: 1px solid #e2e8f0;
+        }}
+        header[data-testid="stHeader"] * {{
+            color: #334155 !important;
+        }}
+
+        /* 다크모드 브라우저에서도 완벽한 라이트 가독성 강제 */
+        [data-testid="stMarkdownContainer"] p,
+        [data-testid="stMarkdownContainer"] li,
+        [data-testid="stMarkdownContainer"] strong,
+        [data-testid="stMarkdownContainer"] h1,
+        [data-testid="stMarkdownContainer"] h2,
+        [data-testid="stMarkdownContainer"] h3,
+        [data-testid="stMarkdownContainer"] h4,
+        .stSubheader, label, [data-testid="stWidgetLabel"] p {{
+            color: #0f172a !important;
+        }}
+        [data-testid="stCaptionContainer"] p, .stCaption {{
+            color: #475569 !important;
+        }}
+        [data-testid="stMarkdownContainer"] code {{
+            background: #e2e8f0 !important;
+            color: #0f172a !important;
+            padding: 2px 6px !important;
+            border-radius: 6px !important;
+            font-weight: 700 !important;
+        }}
+
+        /* 입력창 · 셀렉트박스 라이트 스타일 */
+        [data-baseweb="select"] > div,
+        [data-baseweb="input"] > div,
+        [data-baseweb="textarea"] > div,
+        .stTextInput input,
+        .stNumberInput input,
+        .stTextArea textarea {{
+            background-color: #ffffff !important;
+            color: #0f172a !important;
+            border-color: #cbd5e1 !important;
+            border-radius: 10px !important;
+        }}
+        [data-baseweb="select"] span,
+        [data-baseweb="select"] svg {{
+            color: #0f172a !important;
+            fill: #0f172a !important;
+        }}
+        .stTextInput input::placeholder,
+        .stTextArea textarea::placeholder {{
+            color: #94a3b8 !important;
+        }}
+
+        /* 버튼 스타일 (라이트 카드형 · 높은 대비) */
+        .stButton > button, .stDownloadButton > button {{
+            min-height: 42px !important;
+            border-radius: 10px !important;
+            font-weight: 700 !important;
+            transition: all 0.15s ease !important;
+        }}
+        .stButton > button[kind="secondary"],
+        .stButton > button:not([kind="primary"]),
+        .stDownloadButton > button {{
+            background-color: #ffffff !important;
+            color: #1e293b !important;
+            border: 1px solid #cbd5e1 !important;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05) !important;
+        }}
+        .stButton > button[kind="secondary"]:hover,
+        .stDownloadButton > button:hover {{
+            background-color: #eff6ff !important;
+            border-color: #93c5fd !important;
+            color: #1d4ed8 !important;
+        }}
+        .stButton > button[kind="primary"],
+        .stDownloadButton > button[kind="primary"] {{
+            background-color: #1d4ed8 !important;
+            color: #ffffff !important;
+            border: 1px solid #1d4ed8 !important;
+            box-shadow: 0 2px 6px rgba(29, 78, 216, 0.25) !important;
+        }}
+        .stButton > button[kind="primary"] p,
+        .stDownloadButton > button[kind="primary"] p {{
+            color: #ffffff !important;
+        }}
+        .stButton > button[kind="secondary"] p,
+        .stDownloadButton > button[kind="secondary"] p {{
+            color: #1e293b !important;
+        }}
+
+        /* Expander 라이트 스타일 */
+        [data-testid="stExpander"] {{
+            background-color: #ffffff !important;
+            border: 1px solid #e2e8f0 !important;
+            border-radius: 12px !important;
+            margin-bottom: 10px !important;
+        }}
+        [data-testid="stExpander"] summary,
+        [data-testid="stExpander"] summary p {{
+            color: #1e293b !important;
+            font-weight: 700 !important;
         }}
 
         /* 상단 앱 배너 */
@@ -330,21 +430,14 @@ st.markdown(
         .qlink-call {{ background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8 !important; }}
         .qlink-sms {{ background: #f0fdf4; border-color: #bbf7d0; color: #15803d !important; }}
 
-        /* 버튼 터치 영역 확대 */
-        .stButton > button, .stDownloadButton > button {{
-            min-height: 42px !important;
-            border-radius: 10px !important;
-            font-weight: 700 !important;
-        }}
-
-        /* 탭 모바일 줄바꿈 및 가독성 개선 */
+        /* 탭 모바일 줄바꿈 및 고대비 가독성 */
         .stTabs [data-baseweb="tab-list"] {{
             gap: 4px;
             flex-wrap: wrap !important;
-            background: #ffffff;
+            background: #ffffff !important;
             padding: 5px;
             border-radius: 12px;
-            border: 1px solid #e2e8f0;
+            border: 1px solid #cbd5e1;
         }}
         .stTabs [data-baseweb="tab"] {{
             border-radius: 9px !important;
@@ -353,6 +446,22 @@ st.markdown(
             font-size: 0.86rem !important;
             flex-grow: 1;
             justify-content: center;
+            color: #475569 !important;
+            background: transparent !important;
+        }}
+        .stTabs [data-baseweb="tab"] p {{
+            color: #475569 !important;
+            font-weight: 700 !important;
+        }}
+        .stTabs [data-baseweb="tab"][aria-selected="true"] {{
+            background: #eff6ff !important;
+            color: #1d4ed8 !important;
+        }}
+        .stTabs [data-baseweb="tab"][aria-selected="true"] p {{
+            color: #1d4ed8 !important;
+        }}
+        .stTabs [data-baseweb="tab-highlight"] {{
+            background-color: #1d4ed8 !important;
         }}
 
         /* 법령 상세 박스 */
