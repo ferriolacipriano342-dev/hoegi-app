@@ -45,6 +45,8 @@ if "law_query" not in st.session_state:
     st.session_state["law_query"] = "주택임대차"
 if "law_target" not in st.session_state:
     st.session_state["law_target"] = "law"
+if "sidebar_view" not in st.session_state:
+    st.session_state["sidebar_view"] = "main"  # "main" | "table" | "add"
 
 
 def get_secret_apps_script_url() -> str:
@@ -759,6 +761,114 @@ st.markdown(
             color: #0b1220;
             overflow-wrap: break-word;
         }}
+
+        /* ==============================================================
+           전용 풀폭 뷰 (전체 39가구 통합표 · 새 호실 계약 추가)
+           ============================================================== */
+        .view-banner {{
+            background: linear-gradient(135deg, #f2f5ff 0%, #eef9f8 100%);
+            border: 1.5px solid #c7d6f5;
+            border-radius: 16px;
+            padding: 15px 18px;
+            margin-bottom: 14px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+        }}
+        .view-banner-title {{
+            font-size: 1.18rem;
+            font-weight: 900;
+            color: #111827;
+            margin: 0;
+        }}
+        .view-banner-sub {{
+            font-size: 0.84rem;
+            font-weight: 600;
+            color: #334155;
+            margin-top: 2px;
+        }}
+        .full-table-wrap {{
+            background: #ffffff;
+            border: 1.5px solid #d8dee9;
+            border-radius: 16px;
+            padding: 10px;
+            box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
+            overflow-x: auto;
+            -webkit-overflow-scrolling: touch;
+            touch-action: pinch-zoom pan-x pan-y !important;
+        }}
+        .luxury-table {{
+            width: 100%;
+            min-width: 860px;
+            border-collapse: collapse;
+            font-size: 0.86rem;
+            color: #111827;
+        }}
+        .luxury-table th {{
+            background: #e9eff7;
+            color: #1e293b;
+            font-weight: 800;
+            padding: 10px 8px;
+            text-align: center;
+            border-bottom: 2px solid #c7d4e6;
+            white-space: nowrap;
+            position: sticky;
+            top: 0;
+            z-index: 2;
+        }}
+        .luxury-table td {{
+            padding: 9px 8px;
+            border-bottom: 1px solid #e5e9f0;
+            text-align: center;
+            font-weight: 600;
+            color: #111827;
+            white-space: nowrap;
+        }}
+        .luxury-table tbody tr:nth-child(even) {{
+            background: #f9fafc;
+        }}
+        .luxury-table tbody tr:hover {{
+            background: #f1f5ff;
+        }}
+        .luxury-table td.num {{
+            text-align: right;
+            font-variant-numeric: tabular-nums;
+            font-weight: 700;
+        }}
+        .luxury-table td.note-col {{
+            text-align: left;
+            white-space: normal;
+            min-width: 150px;
+            max-width: 240px;
+            font-size: 0.8rem;
+            color: #334155;
+        }}
+        .luxury-table tfoot td {{
+            background: #faf6ed;
+            border-top: 2px solid #dfc896;
+            font-weight: 900;
+            padding: 10px 8px;
+            color: #111827;
+        }}
+        .form-card-shell {{
+            background: #ffffff;
+            border: 1.5px solid #d8dee9;
+            border-radius: 16px;
+            padding: 18px 20px;
+            box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+        }}
+        .form-sec-title {{
+            font-size: 0.94rem;
+            font-weight: 800;
+            color: #1e3a8a;
+            background: #f2f5ff;
+            border-left: 4px solid #6366f1;
+            padding: 6px 11px;
+            border-radius: 8px;
+            margin: 10px 0 10px 0;
+        }}
     </style>
     """,
     unsafe_allow_html=True,
@@ -776,6 +886,35 @@ last_sync_dir = db.get_setting("last_sync_dir", "")
 with st.sidebar:
     st.markdown("### 🏢 회기동 관리 메뉴")
     st.caption("스마트폰에서는 좌측 상단 `>` 버튼으로 열고 닫을 수 있습니다.")
+
+    st.markdown("#### 🧭 화면 바로가기")
+    cur_view = st.session_state.get("sidebar_view", "main")
+    if st.button(
+        "🏠 기본 대시보드",
+        type="primary" if cur_view == "main" else "secondary",
+        use_container_width=True,
+        key="nav_view_main",
+    ):
+        st.session_state["sidebar_view"] = "main"
+        st.rerun()
+    if st.button(
+        "📊 전체 39가구 통합 표",
+        type="primary" if cur_view == "table" else "secondary",
+        use_container_width=True,
+        key="nav_view_table",
+    ):
+        st.session_state["sidebar_view"] = "table"
+        st.rerun()
+    if st.button(
+        "➕ 새 호실 · 계약 추가",
+        type="primary" if cur_view == "add" else "secondary",
+        use_container_width=True,
+        key="nav_view_add",
+    ):
+        st.session_state["sidebar_view"] = "add"
+        st.rerun()
+
+    st.divider()
 
     st.markdown("#### 📅 기준 연 · 월")
     sb_y, sb_m = st.columns(2)
@@ -900,7 +1039,239 @@ st.markdown(
 )
 
 # ==============================================================================
-# 5. 메인 5개 탭
+# 5. 사이드바 전용 풀폭 화면 (전체 39가구 통합 표 / 새 호실·계약 추가) 또는 기본 5개 탭
+# ==============================================================================
+active_view = st.session_state.get("sidebar_view", "main")
+
+if active_view == "table":
+    st.markdown(
+        f'<div class="view-banner">'
+        f'<div>'
+        f'<div class="view-banner-title">📊 전체 39가구 통합 현황표</div>'
+        f'<div class="view-banner-sub">{sel_year}년 {sel_month}월 기준 · PC/스마트폰 모두 한눈에 조회 · 손가락으로 확대·좌우 스크롤 가능</div>'
+        f'</div>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+    tb_c1, tb_c2, tb_c3, tb_c4 = st.columns([1.0, 0.9, 1.0, 1.3])
+    with tb_c1:
+        if st.button("← 기본 대시보드로", use_container_width=True, key="back_from_table"):
+            st.session_state["sidebar_view"] = "main"
+            st.rerun()
+    with tb_c2:
+        t_dong = st.selectbox("동 선택", ["전체", "A동", "B동"], label_visibility="collapsed", key="tbl_dong_flt")
+    with tb_c3:
+        t_stat = st.selectbox(
+            "상태 선택",
+            ["전체", "완납", "미납", "2개월 만기", "신고 미완료"],
+            label_visibility="collapsed",
+            key="tbl_stat_flt",
+        )
+    with tb_c4:
+        t_q = st.text_input("표 내 검색", placeholder="🔍 호실, 임차인명, 연락처, 비고...", label_visibility="collapsed", key="tbl_q").strip()
+
+    t_rows = []
+    for u in units:
+        if t_dong != "전체" and u["dong"] != t_dong:
+            continue
+        if t_stat == "완납" and not u["is_paid"]:
+            continue
+        elif t_stat == "미납" and not u["is_unpaid"]:
+            continue
+        elif t_stat == "2개월 만기" and not u["is_expiring_2m"]:
+            continue
+        elif t_stat == "신고 미완료" and not u["is_unreported"]:
+            continue
+        if t_q:
+            hay = f"{u['room_label']} {u['tenant_name']} {u['phone']} {u['note']} {u['expiry_date']}".lower()
+            if t_q.lower() not in hay:
+                continue
+        t_rows.append(u)
+
+    dl_l, dl_r = st.columns([2.2, 1])
+    with dl_l:
+        st.caption(f"조회 결과: **{len(t_rows)}호실** (전체 {len(units)}호실 중)")
+    with dl_r:
+        st.download_button(
+            "📥 엑셀(CSV) 내려받기",
+            data=sync_mod.export_units_to_csv_bytes(t_rows or units, sel_year, sel_month),
+            file_name=f"회기동_통합현황표_{sel_year}{sel_month:02d}_{today.strftime('%Y%m%d')}.csv",
+            mime="text/csv",
+            type="primary",
+            use_container_width=True,
+            key="tbl_dl_csv",
+        )
+
+    tot_dep = sum(db.parse_int_safe(u["deposit"]) for u in t_rows)
+    tot_rent = sum(db.parse_int_safe(u["rent"]) for u in t_rows)
+    tot_mfee = sum(db.parse_int_safe(u["maintenance_fee"]) for u in t_rows)
+    tot_bill = sum(db.parse_int_safe(u["total_bill"]) for u in t_rows)
+    tot_paid = sum(db.parse_int_safe(u["paid_amount"]) for u in t_rows if u["is_paid"])
+
+    tr_list = []
+    for u in t_rows:
+        if u["is_vacant"]:
+            st_pill = '<span class="pill pill-vacant">공실</span>'
+        elif u["is_paid"]:
+            st_pill = '<span class="pill pill-paid">완납</span>'
+        else:
+            st_pill = '<span class="pill pill-unpaid">미납</span>'
+
+        if u["report_status"] == "완료":
+            rp_pill = '<span class="pill pill-rep-done">완료</span>'
+        elif u["report_status"] == "대상아님":
+            rp_pill = '<span class="pill pill-rep-na">제외</span>'
+        else:
+            rp_pill = '<span class="pill pill-rep-miss">미완료</span>'
+
+        exp_cls = ' style="color:#c2410c; font-weight:800;"' if u["is_expiring_2m"] else ""
+        paid_disp = f"{u['paid_amount']:,}" if u["is_paid"] else "-"
+        tr_list.append(
+            "<tr>"
+            f"<td><b>{html_lib.escape(u['room_label'])}</b></td>"
+            f"<td>{html_lib.escape(u['occupancy_status'])}</td>"
+            f"<td><b>{html_lib.escape(u['tenant_name'])}</b></td>"
+            f"<td>{html_lib.escape(u['phone'] or '-')}</td>"
+            f"<td class='num'>{u['deposit']:,}</td>"
+            f"<td class='num'>{u['rent']:,}</td>"
+            f"<td class='num'>{u['maintenance_fee']:,}</td>"
+            f"<td class='num' style='color:#1e3a8a;'>{u['total_bill']:,}</td>"
+            f"<td>{st_pill}</td>"
+            f"<td class='num' style='color:#065f46;'>{paid_disp}</td>"
+            f"<td>{html_lib.escape(u['start_date'] or '-')}</td>"
+            f"<td{exp_cls}>{html_lib.escape(u['expiry_date'] or '-')}</td>"
+            f"<td>{rp_pill}</td>"
+            f"<td class='note-col'>{html_lib.escape(u['note'] or '-')}</td>"
+            "</tr>"
+        )
+
+    table_html = (
+        '<div class="full-table-wrap">'
+        '<table class="luxury-table">'
+        '<thead><tr>'
+        '<th>호실</th><th>입주</th><th>임차인명</th><th>연락처</th>'
+        '<th>보증금</th><th>월세</th><th>관리비</th><th>월 합계</th>'
+        f'<th>{sel_month}월 수납</th><th>실수납액</th>'
+        '<th>계약시작일</th><th>계약만기일</th><th>임대차신고</th><th>비고(민원·수선)</th>'
+        '</tr></thead>'
+        f'<tbody>{"".join(tr_list) if tr_list else "<tr><td colspan=14>조회된 호실이 없습니다.</td></tr>"}</tbody>'
+        '<tfoot><tr>'
+        f'<td colspan="4">합계 ({len(t_rows)}호실)</td>'
+        f'<td class="num">{tot_dep:,}</td>'
+        f'<td class="num">{tot_rent:,}</td>'
+        f'<td class="num">{tot_mfee:,}</td>'
+        f'<td class="num">{tot_bill:,}</td>'
+        f'<td>완납 {sum(1 for u in t_rows if u["is_paid"])}호</td>'
+        f'<td class="num" style="color:#065f46;">{tot_paid:,}</td>'
+        '<td colspan="4">단위: 원</td>'
+        '</tr></tfoot>'
+        '</table>'
+        '</div>'
+    )
+    st.markdown(table_html, unsafe_allow_html=True)
+    st.stop()
+
+elif active_view == "add":
+    st.markdown(
+        '<div class="view-banner">'
+        '<div>'
+        '<div class="view-banner-title">➕ 새 호실 · 임대차 계약 추가</div>'
+        '<div class="view-banner-sub">신규 호실이나 계약 정보를 입력하면 즉시 대시보드에 반영되며, 사이드바에서 구글 시트에도 저장할 수 있습니다.</div>'
+        '</div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+    if st.button("← 기본 대시보드로 돌아가기", key="back_from_add"):
+        st.session_state["sidebar_view"] = "main"
+        st.rerun()
+
+    pad_l, form_mid, pad_r = st.columns([0.4, 3.2, 0.4])
+    with form_mid:
+        st.markdown('<div class="form-card-shell">', unsafe_allow_html=True)
+        with st.form("add_new_contract_full"):
+            st.markdown('<div class="form-sec-title">① 호실 · 임차인 기본 정보</div>', unsafe_allow_html=True)
+            a1, a2, a3 = st.columns(3)
+            with a1:
+                n_dong = st.selectbox("동 선택", ["A동", "B동", "기타"])
+            with a2:
+                n_room = st.text_input("호수", placeholder="예: 505")
+            with a3:
+                n_occ = st.selectbox("입주상태", ["입주", "공실"])
+
+            a4, a5 = st.columns(2)
+            with a4:
+                n_tenant = st.text_input("임차인명", placeholder="홍길동 (공실이면 공실 입력)")
+            with a5:
+                n_phone = st.text_input("연락처", placeholder="010-0000-0000")
+
+            st.markdown('<div class="form-sec-title">② 보증금 · 월세 · 관리비 (원 단위)</div>', unsafe_allow_html=True)
+            b1, b2, b3 = st.columns(3)
+            with b1:
+                n_dep = st.number_input("보증금 (원)", min_value=0, step=1000000, value=10000000)
+            with b2:
+                n_rent = st.number_input("월세 (원)", min_value=0, step=10000, value=450000)
+            with b3:
+                n_mfee = st.number_input("관리비 (원)", min_value=0, step=10000, value=80000)
+
+            st.markdown('<div class="form-sec-title">③ 계약기간 · 주택임대차신고 · 비고</div>', unsafe_allow_html=True)
+            c1, c2, c3 = st.columns(3)
+            with c1:
+                n_start = st.text_input("계약시작일", value=today.isoformat(), placeholder="YYYY-MM-DD")
+            with c2:
+                n_exp = st.text_input(
+                    "계약만기일",
+                    value=(today + datetime.timedelta(days=730)).isoformat(),
+                    placeholder="YYYY-MM-DD",
+                )
+            with c3:
+                n_rep = st.selectbox("주택임대차신고여부", ["미완료", "완료", "대상아님"])
+
+            n_note = st.text_area("비고 (특약 · 민원 · 수선이력)", height=85, placeholder="특약사항이나 메모를 입력하세요...")
+
+            sub_c1, sub_c2 = st.columns([2, 1])
+            with sub_c1:
+                submitted = st.form_submit_button("✅ 신규 호실 계약 저장", type="primary", use_container_width=True)
+            with sub_c2:
+                auto_sync = st.checkbox("저장 시 구글 시트에도 자동 백업", value=bool(active_script_url))
+
+            if submitted:
+                if not n_room.strip():
+                    st.error("호수를 입력해 주세요.")
+                else:
+                    eff_occ = "공실" if (n_occ == "공실" or not n_tenant.strip() or "공실" in n_tenant) else "입주"
+                    db.upsert_contract(
+                        {
+                            "dong": n_dong,
+                            "room": n_room.strip(),
+                            "tenant_name": n_tenant.strip() or "공실",
+                            "phone": n_phone.strip(),
+                            "deposit": int(n_dep),
+                            "rent": int(n_rent),
+                            "maintenance_fee": int(n_mfee),
+                            "start_date": n_start.strip(),
+                            "expiry_date": n_exp.strip(),
+                            "report_status": n_rep,
+                            "occupancy_status": eff_occ,
+                            "note": n_note.strip(),
+                        }
+                    )
+                    if auto_sync and active_script_url:
+                        ok_s, msg_s = sync_mod.push_to_google_sheet(active_script_url, sel_year, sel_month)
+                        if ok_s:
+                            st.success(f"{n_dong} {n_room}호 등록 및 구글 시트 백업 완료!")
+                        else:
+                            st.warning(f"{n_dong} {n_room}호는 앱에 저장되었으나 시트 백업 실패: {msg_s}")
+                    else:
+                        st.success(f"{n_dong} {n_room}호 계약이 등록되었습니다!")
+                    st.session_state["sidebar_view"] = "main"
+                    st.rerun()
+        st.markdown("</div>", unsafe_allow_html=True)
+    st.stop()
+
+# ==============================================================================
+# 6. 기본 메인 5개 탭
 # ==============================================================================
 tab_main, tab_repairs, tab_cal, tab_law, tab_settings = st.tabs(
     ["🏠 호실·수납", "🔧 수리·보수", "📅 일정·캘린더", "⚖️ 법령·판례", "⚙️ 설정/연동"]
@@ -1255,60 +1626,7 @@ with tab_main:
                 with row_cols[1]:
                     render_unit_card(filtered_units[i + 1])
 
-    st.divider()
-
-    # 5) 새 호실 추가 & 전체 표 보기
-    b_c1, b_c2 = st.columns(2)
-    with b_c1:
-        with st.expander("➕ 새 호실 / 계약 추가"):
-            with st.form("add_new_contract"):
-                nc1, nc2 = st.columns(2)
-                with nc1:
-                    n_dong = st.selectbox("동", ["A동", "B동", "기타"])
-                    n_tenant = st.text_input("임차인명", placeholder="홍길동 (공실이면 공실)")
-                    n_dep = st.number_input("보증금 (원)", min_value=0, step=1000000, value=10000000)
-                    n_start = st.text_input("계약시작일", value=today.isoformat())
-                with nc2:
-                    n_room = st.text_input("호수", placeholder="예: 501")
-                    n_phone = st.text_input("연락처", placeholder="010-0000-0000")
-                    n_rent = st.number_input("월세 (원)", min_value=0, step=10000, value=450000)
-                    n_exp = st.text_input("계약만기일", value=(today + datetime.timedelta(days=730)).isoformat())
-                nc3, nc4 = st.columns(2)
-                with nc3:
-                    n_mfee = st.number_input("관리비 (원)", min_value=0, step=10000, value=80000)
-                with nc4:
-                    n_rep = st.selectbox("주택임대차신고여부", ["미완료", "완료", "대상아님"])
-                n_note = st.text_area("비고 (민원·수선이력)", height=70)
-                if st.form_submit_button("✅ 호실 추가", type="primary", use_container_width=True):
-                    if not n_room.strip():
-                        st.error("호수를 입력해 주세요.")
-                    else:
-                        db.upsert_contract(
-                            {
-                                "dong": n_dong,
-                                "room": n_room.strip(),
-                                "tenant_name": n_tenant.strip() or "공실",
-                                "phone": n_phone.strip(),
-                                "deposit": int(n_dep),
-                                "rent": int(n_rent),
-                                "maintenance_fee": int(n_mfee),
-                                "start_date": n_start.strip(),
-                                "expiry_date": n_exp.strip(),
-                                "report_status": n_rep,
-                                "occupancy_status": "공실" if not n_tenant.strip() or "공실" in n_tenant else "입주",
-                                "note": n_note.strip(),
-                            }
-                        )
-                        st.success(f"{n_dong} {n_room}호가 추가되었습니다.")
-                        st.rerun()
-    with b_c2:
-        with st.expander("📊 전체 39가구 통합 표 보기 (PC용)"):
-            df_all = sync_mod.build_export_dataframe(units, sel_year, sel_month)
-            display_cols = [
-                "호실", "입주상태", "임차인명", "연락처", "보증금", "월세", "관리비",
-                "계약시작일", "계약만기일", "주택임대차신고여부", "당월수납상태", "비고(민원·수선이력)",
-            ]
-            st.dataframe(df_all[display_cols], width="stretch", hide_index=True)
+    st.caption("💡 전체 39가구 통합 표와 새 호실 추가는 좌측 사이드바 메뉴에서 바로 열 수 있습니다.")
 
 # ------------------------------------------------------------------------------
 # TAB 2: 수리·보수 이력 관리
