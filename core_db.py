@@ -123,6 +123,12 @@ def init_tables() -> None:
         if col_name not in cols:
             cur.execute(ddl)
 
+    # payments 테이블에 실수납금액(amount) 컬럼 안전 추가
+    cur.execute("PRAGMA table_info(payments)")
+    p_cols = {row[1] for row in cur.fetchall()}
+    if "amount" not in p_cols:
+        cur.execute("ALTER TABLE payments ADD COLUMN amount INTEGER DEFAULT 0")
+
     # 기존 빈 값 정리 (NULL 방지)
     cur.execute(
         "UPDATE contracts SET report_status = '미완료' WHERE report_status IS NULL OR TRIM(report_status) = ''"
@@ -267,7 +273,8 @@ def get_contracts_with_status(year: int, month: int) -> List[Dict[str, Any]]:
     cur.execute(
         """
         SELECT contract_id, status, COALESCE(payment_date, '') AS payment_date,
-               COALESCE(alert_sent_date, '') AS alert_sent_date
+               COALESCE(alert_sent_date, '') AS alert_sent_date,
+               COALESCE(amount, 0) AS amount
         FROM payments
         WHERE year = ? AND month = ?
         """,
@@ -308,11 +315,13 @@ def get_contracts_with_status(year: int, month: int) -> List[Dict[str, Any]]:
 
         pinfo = pay_map.get(cid, {})
         raw_status = pinfo.get("status", "Unpaid")
+        raw_amount = parse_int_safe(pinfo.get("amount", 0))
         c["pay_status_raw"] = raw_status
         c["pay_status_kr"] = "완납" if raw_status == "Paid" else ("공실" if c["is_vacant"] else "미납")
         c["payment_date"] = pinfo.get("payment_date", "")
         c["alert_sent_date"] = pinfo.get("alert_sent_date", "")
         c["is_paid"] = (raw_status == "Paid")
+        c["paid_amount"] = raw_amount if raw_amount > 0 else (c["total_bill"] if c["is_paid"] else 0)
         c["is_unpaid"] = (not c["is_vacant"]) and (not c["is_paid"])
 
         # 계약 만기 계산 (2개월 = 60일 이내 또는 만료 경과)
@@ -364,7 +373,7 @@ def compute_dashboard_metrics(units: List[Dict[str, Any]]) -> Dict[str, Any]:
     unreported = [u for u in units if u["is_unreported"]]
 
     expected_total = sum(u["total_bill"] for u in occupied)
-    paid_total = sum(u["total_bill"] for u in paid)
+    paid_total = sum(u["paid_amount"] for u in paid)
     unpaid_total = sum(u["total_bill"] for u in unpaid)
     total_deposit = sum(parse_int_safe(u["deposit"]) for u in occupied)
     total_rent = sum(parse_int_safe(u["rent"]) for u in occupied)
@@ -414,8 +423,8 @@ def compute_dong_subtotals(units: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         rent = sum(parse_int_safe(u["rent"]) for u in occ)
         maint = sum(parse_int_safe(u["maintenance_fee"]) for u in occ)
         tgt = rent + maint
-        coll = sum(u["total_bill"] for u in occ if u["is_paid"])
-        unp = tgt - coll
+        coll = sum(u["paid_amount"] for u in occ if u["is_paid"])
+        unp = sum(u["total_bill"] for u in occ if u["is_unpaid"])
         unp_cnt = sum(1 for u in occ if u["is_unpaid"])
         tot_cnt = len(subset)
         rate = round((coll / tgt * 100), 1) if tgt > 0 else 0.0
@@ -446,11 +455,29 @@ def compute_dong_subtotals(units: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 # ==============================================================================
 # 수납 / 계약 CRUD
 # ==============================================================================
-def set_payment_status(contract_id: int, year: int, month: int, paid: bool, payment_date: str = "") -> None:
+def set_payment_status(
+    contract_id: int,
+    year: int,
+    month: int,
+    paid: bool,
+    payment_date: str = "",
+    amount: Optional[int] = None,
+) -> None:
     conn = get_db()
     cur = conn.cursor()
     status = "Paid" if paid else "Unpaid"
     pdate = payment_date if payment_date else (datetime.date.today().isoformat() if paid else "")
+    if amount is None:
+        if paid:
+            crow = cur.execute(
+                "SELECT COALESCE(rent,0) + COALESCE(maintenance_fee,0) AS bill FROM contracts WHERE id = ?",
+                (contract_id,),
+            ).fetchone()
+            amt = int(crow["bill"]) if crow else 0
+        else:
+            amt = 0
+    else:
+        amt = parse_int_safe(amount)
 
     row = cur.execute(
         "SELECT id FROM payments WHERE contract_id = ? AND year = ? AND month = ?",
@@ -458,16 +485,16 @@ def set_payment_status(contract_id: int, year: int, month: int, paid: bool, paym
     ).fetchone()
     if row:
         cur.execute(
-            "UPDATE payments SET status = ?, payment_date = ? WHERE id = ?",
-            (status, pdate, row["id"]),
+            "UPDATE payments SET status = ?, payment_date = ?, amount = ? WHERE id = ?",
+            (status, pdate, amt, row["id"]),
         )
     else:
         cur.execute(
             """
-            INSERT INTO payments (contract_id, year, month, status, payment_date, alert_sent_date)
-            VALUES (?, ?, ?, ?, ?, '')
+            INSERT INTO payments (contract_id, year, month, status, payment_date, alert_sent_date, amount)
+            VALUES (?, ?, ?, ?, ?, '', ?)
             """,
-            (contract_id, year, month, status, pdate),
+            (contract_id, year, month, status, pdate, amt),
         )
     conn.commit()
     conn.close()
@@ -705,6 +732,8 @@ def get_all_payments() -> List[Dict[str, Any]]:
         """
         SELECT p.id, p.contract_id, c.dong, c.room, c.tenant_name,
                p.year, p.month, p.status,
+               COALESCE(p.amount, 0) AS amount,
+               COALESCE(c.rent, 0) + COALESCE(c.maintenance_fee, 0) AS default_bill,
                COALESCE(p.payment_date, '') AS payment_date,
                COALESCE(p.alert_sent_date, '') AS alert_sent_date
         FROM payments p
@@ -744,6 +773,8 @@ def restore_contracts_and_optional_tables(
     payments_rows: Optional[List[Dict[str, Any]]] = None,
     repairs_rows: Optional[List[Dict[str, Any]]] = None,
     schedules_rows: Optional[List[Dict[str, Any]]] = None,
+    monthly_matrix_rows: Optional[List[Dict[str, Any]]] = None,
+    matrix_year: Optional[int] = None,
 ) -> Dict[str, int]:
     """CSV 또는 구글 시트에서 가져온 데이터를 기존 DB에 안전하게 병합/복원합니다."""
     create_db_safety_snapshot()
@@ -901,7 +932,8 @@ def restore_contracts_and_optional_tables(
             if not cid or not yr or not mo:
                 continue
             st_raw = str(pr.get("상태") or pr.get("status") or "Unpaid").strip()
-            st_val = "Paid" if st_raw in ("Paid", "완납") else "Unpaid"
+            amt = parse_int_safe(pr.get("수납금액") or pr.get("amount") or 0)
+            st_val = "Paid" if (st_raw in ("Paid", "완납") or amt > 0) else "Unpaid"
             pdate = str(pr.get("수납일") or pr.get("payment_date") or "").strip()
             adate = str(pr.get("안내발송일") or pr.get("alert_sent_date") or "").strip()
             ex = cur.execute(
@@ -910,18 +942,61 @@ def restore_contracts_and_optional_tables(
             ).fetchone()
             if ex:
                 cur.execute(
-                    "UPDATE payments SET status = ?, payment_date = ?, alert_sent_date = ? WHERE id = ?",
-                    (st_val, pdate, adate, ex["id"]),
+                    "UPDATE payments SET status = ?, amount = ?, payment_date = ?, alert_sent_date = ? WHERE id = ?",
+                    (st_val, amt, pdate, adate, ex["id"]),
                 )
             else:
                 cur.execute(
                     """
-                    INSERT INTO payments (contract_id, year, month, status, payment_date, alert_sent_date)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO payments (contract_id, year, month, status, amount, payment_date, alert_sent_date)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (cid, yr, mo, st_val, pdate, adate),
+                    (cid, yr, mo, st_val, amt, pdate, adate),
                 )
             payments_synced += 1
+
+    # 구글 시트의 2026_월별수납금액표(매트릭스)에서 직접 수정된 금액도 자동 병합!
+    if monthly_matrix_rows:
+        m_yr = int(matrix_year or year or 2026)
+        for mr in monthly_matrix_rows:
+            d_val = str(mr.get("동") or "").strip()
+            r_val = str(mr.get("호실") or mr.get("호수") or "").replace("호", "").strip()
+            if d_val not in ("A동", "B동") or not r_val:
+                continue
+            cid = room_to_cid.get((d_val, r_val))
+            if not cid:
+                continue
+            # 성명 변경 반영
+            m_name = str(mr.get("성명") or mr.get("임차인명") or "").strip()
+            if m_name:
+                cur.execute("UPDATE contracts SET tenant_name = ? WHERE id = ?", (m_name, cid))
+            last_pdate = str(mr.get("최근 입금일") or mr.get("11월 입금월일") or "").strip()
+            for mo_i in range(1, 13):
+                col_key = f"{mo_i}월"
+                if col_key not in mr:
+                    continue
+                amt = parse_int_safe(mr.get(col_key))
+                st_val = "Paid" if amt > 0 else "Unpaid"
+                pdate = last_pdate if (amt > 0 and last_pdate and f"-{mo_i:02d}-" in last_pdate) else ""
+                ex = cur.execute(
+                    "SELECT id, payment_date FROM payments WHERE contract_id = ? AND year = ? AND month = ?",
+                    (cid, m_yr, mo_i),
+                ).fetchone()
+                if ex:
+                    keep_date = pdate or (ex["payment_date"] if st_val == "Paid" else "")
+                    cur.execute(
+                        "UPDATE payments SET status = ?, amount = ?, payment_date = ? WHERE id = ?",
+                        (st_val, amt, keep_date, ex["id"]),
+                    )
+                elif amt > 0:
+                    cur.execute(
+                        """
+                        INSERT INTO payments (contract_id, year, month, status, amount, payment_date, alert_sent_date)
+                        VALUES (?, ?, ?, 'Paid', ?, ?, '')
+                        """,
+                        (cid, m_yr, mo_i, amt, pdate),
+                    )
+                payments_synced += 1
 
     repairs_synced = 0
     if repairs_rows:

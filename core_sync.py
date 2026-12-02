@@ -33,16 +33,14 @@ CSV_COLUMNS = [
 
 APPS_SCRIPT_CODE = r"""/**
  * =====================================================================
- * 회기동 다가구주택 39가구 임대관리 — Google Apps Script 양방향 동기화 서버
+ * 회기동 다가구주택 39가구 임대관리 — Google Apps Script 양방향 동기화 서버 v2
  * =====================================================================
- * [설치 방법]
- * 1. 구글 시트 상단 메뉴 [확장 프로그램] → [Apps Script] 클릭
- * 2. 기존 코드를 모두 지우고 아래 코드를 그대로 붙여넣은 뒤 저장(Ctrl+S)
- * 3. 우측 상단 [배포] → [새 배포] → 유형: [웹 앱]
- *    - 실행 주체: [나]
- *    - 액세스 권한: [모든 사용자]
- * 4. 발급된 웹 앱 URL(https://script.google.com/macros/s/.../exec)을 복사해
- *    임대관리 앱의 [설정/연동 안내] 탭 또는 Streamlit Secrets에 입력!
+ * - 5개 탭 완전 양방향 연동:
+ *   1) {연도}_월별수납금액표 (₩ 원 표시 없음 · 누적합계 없음 · 월별 소계/합계만 표시)
+ *   2) 임대현황_39가구
+ *   3) 월별수납이력
+ *   4) 수리보수이력
+ *   5) 일정관리
  */
 
 const SHEET_CONTRACTS = "임대현황_39가구";
@@ -89,11 +87,49 @@ function readSheetObjects(ss, sheetName) {
   return rows;
 }
 
-function writeSheetObjects(ss, sheetName, headers, rows, textCols) {
+function readMonthlyMatrix(ss, yearNum) {
+  const sheetName = yearNum + "_월별수납금액표";
+  const sh = ss.getSheetByName(sheetName);
+  if (!sh) return [];
+  const lastRow = sh.getLastRow();
+  const lastCol = sh.getLastColumn();
+  if (lastRow < 3 || lastCol < 5) return [];
+
+  const values = sh.getRange(1, 1, lastRow, lastCol).getValues();
+  let headerIdx = -1;
+  for (let i = 0; i < Math.min(values.length, 10); i++) {
+    const c0 = String(values[i][0] || "").trim();
+    const c1 = String(values[i][1] || "").trim();
+    if (c0 === "동" && (c1 === "호실" || c1 === "호수")) {
+      headerIdx = i;
+      break;
+    }
+  }
+  if (headerIdx < 0) return [];
+
+  const headers = values[headerIdx].map(h => String(h || "").trim());
+  const rows = [];
+  for (let i = headerIdx + 1; i < values.length; i++) {
+    const dong = String(values[i][0] || "").trim();
+    if (dong !== "A동" && dong !== "B동") continue;
+    const obj = {};
+    for (let c = 0; c < headers.length; c++) {
+      if (headers[c]) {
+        obj[headers[c]] = normalizeCell(values[i][c]);
+      }
+    }
+    rows.push(obj);
+  }
+  return rows;
+}
+
+function writeSheetObjects(ss, sheetName, headers, rows, textCols, numCols) {
   let sh = ss.getSheetByName(sheetName);
   if (!sh) {
     sh = ss.insertSheet(sheetName);
   }
+  sh.setFrozenRows(0);
+  sh.setFrozenColumns(0);
   sh.clearContents();
   sh.clearFormats();
 
@@ -104,7 +140,6 @@ function writeSheetObjects(ss, sheetName, headers, rows, textCols) {
   }
 
   const range = sh.getRange(1, 1, matrix.length, headers.length);
-  // 연락처·날짜 등 앞자리 0 유지가 필요한 컬럼은 텍스트 서식 지정
   if (textCols && textCols.length > 0 && matrix.length > 1) {
     textCols.forEach(colName => {
       const idx = headers.indexOf(colName);
@@ -115,11 +150,22 @@ function writeSheetObjects(ss, sheetName, headers, rows, textCols) {
   }
   range.setValues(matrix);
 
-  // 헤더 스타일링
+  // 금액 컬럼은 원(₩) 표시 없이 깔끔한 천단위 콤마 숫자(#,##0)로 서식 지정
+  if (numCols && numCols.length > 0 && matrix.length > 1) {
+    numCols.forEach(colName => {
+      const idx = headers.indexOf(colName);
+      if (idx >= 0) {
+        sh.getRange(2, idx + 1, matrix.length - 1, 1)
+          .setNumberFormat("#,##0")
+          .setHorizontalAlignment("right");
+      }
+    });
+  }
+
   const headerRange = sh.getRange(1, 1, 1, headers.length);
   headerRange
-    .setBackground("#1d4ed8")
-    .setFontColor("#ffffff")
+    .setBackground("#e9eff7")
+    .setFontColor("#1e293b")
     .setFontWeight("bold")
     .setHorizontalAlignment("center");
   sh.setFrozenRows(1);
@@ -127,10 +173,165 @@ function writeSheetObjects(ss, sheetName, headers, rows, textCols) {
   return rows.length;
 }
 
+function writeMonthlyMatrixSheet(ss, matrixInfo) {
+  const yearNum = matrixInfo.year || 2026;
+  const sheetName = yearNum + "_월별수납금액표";
+  const rows = matrixInfo.rows || [];
+  let sh = ss.getSheetByName(sheetName);
+  if (!sh) {
+    sh = ss.insertSheet(sheetName, 0);
+  }
+  // 항상 첫 번째 탭으로 배치하여 시트 열자마자 월별 현황 확인
+  ss.setActiveSheet(sh);
+  ss.moveActiveSheet(1);
+
+  sh.setFrozenRows(0);
+  sh.setFrozenColumns(0);
+  sh.clearContents();
+  sh.clearFormats();
+  // 기존 병합 셀 해제
+  try {
+    sh.getRange(1, 1, Math.max(sh.getMaxRows(), 60), Math.max(sh.getMaxColumns(), 20)).breakApart();
+  } catch (e) {}
+
+  // 누적합계/연간합계 열 없이 월별(1월~12월) + 최근 입금일 + 비고만 깔끔하게 구성
+  const headers = [
+    "동", "호실", "성명",
+    "1월", "2월", "3월", "4월", "5월", "6월",
+    "7월", "8월", "9월", "10월", "11월", "12월",
+    "최근 입금일", "비고"
+  ];
+  const totalCols = headers.length; // 17열 (A ~ Q)
+
+  // Row 1: 깔끔한 중앙 제목 배너
+  sh.getRange(1, 1, 1, totalCols).merge()
+    .setValue("회기동 39가구 " + yearNum + "년 월별 수납현황 (월세+관리비 · 단위: 원)")
+    .setBackground("#112447")
+    .setFontColor("#ffffff")
+    .setFontWeight("bold")
+    .setFontSize(13)
+    .setHorizontalAlignment("center")
+    .setVerticalAlignment("middle");
+  sh.setRowHeight(1, 36);
+
+  // Row 2: 열 헤더 (연한 슬레이트 블루)
+  sh.getRange(2, 1, 1, totalCols)
+    .setValues([headers])
+    .setBackground("#e9eff7")
+    .setFontColor("#1e293b")
+    .setFontWeight("bold")
+    .setHorizontalAlignment("center")
+    .setVerticalAlignment("middle");
+  sh.setRowHeight(2, 28);
+
+  const aRows = rows.filter(r => r.dong === "A동");
+  const bRows = rows.filter(r => r.dong === "B동");
+  const otherRows = rows.filter(r => r.dong !== "A동" && r.dong !== "B동");
+  const ordered = aRows.concat(bRows).concat(otherRows);
+
+  const startDataRow = 3;
+  const dataMatrix = [];
+  for (let i = 0; i < ordered.length; i++) {
+    const r = ordered[i];
+    const mVals = [];
+    for (let m = 1; m <= 12; m++) {
+      const v = Number(r["m" + m] || 0);
+      mVals.push(v > 0 ? v : "");
+    }
+    dataMatrix.push([
+      r.dong || "",
+      r.room_disp || "",
+      r.tenant_name || "",
+      ...mVals,
+      r.last_date || "",
+      r.note || ""
+    ]);
+  }
+
+  if (dataMatrix.length > 0) {
+    // 입금일 컬럼은 텍스트(@)
+    sh.getRange(startDataRow, 16, dataMatrix.length, 1).setNumberFormat("@");
+    sh.getRange(startDataRow, 1, dataMatrix.length, totalCols).setValues(dataMatrix);
+
+    // 기본 정렬 및 ₩ 없는 숫자 서식 (#,##0)
+    sh.getRange(startDataRow, 1, dataMatrix.length, 3).setHorizontalAlignment("center");
+    sh.getRange(startDataRow, 4, dataMatrix.length, 12)
+      .setNumberFormat("#,##0")
+      .setHorizontalAlignment("right");
+    sh.getRange(startDataRow, 16, dataMatrix.length, 1).setHorizontalAlignment("center");
+    sh.getRange(startDataRow, 17, dataMatrix.length, 1).setHorizontalAlignment("left");
+
+    // 미납(빈칸) 셀은 연한 크림색으로 구분
+    const bgMatrix = [];
+    for (let i = 0; i < dataMatrix.length; i++) {
+      const bgRow = [];
+      for (let m = 0; m < 12; m++) {
+        bgRow.push(dataMatrix[i][3 + m] === "" ? "#fffdf0" : "#ffffff");
+      }
+      bgMatrix.push(bgRow);
+    }
+    sh.getRange(startDataRow, 4, dataMatrix.length, 12).setBackgrounds(bgMatrix);
+  }
+
+  // 월별 합계 행 (A동 소계, B동 소계, 전체 합계, 월별 수납 가구수) — 누적합계 없음!
+  const aStart = startDataRow;
+  const aEnd = startDataRow + aRows.length - 1;
+  const bStart = aEnd + 1;
+  const bEnd = bStart + bRows.length - 1;
+  const allEnd = startDataRow + ordered.length - 1;
+
+  const rowASum = allEnd + 1;
+  const rowBSum = allEnd + 2;
+  const rowTot  = allEnd + 3;
+  const rowCnt  = allEnd + 4;
+
+  const colLetters = ["D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O"];
+
+  // A동 소계
+  sh.getRange(rowASum, 1, 1, 3).merge().setValue("A동 소계 (" + aRows.length + "가구)");
+  // B동 소계
+  sh.getRange(rowBSum, 1, 1, 3).merge().setValue("B동 소계 (" + bRows.length + "가구)");
+  // 전체 합계
+  sh.getRange(rowTot, 1, 1, 3).merge().setValue("전체 합계 (" + ordered.length + "가구)");
+  // 월별 수납 가구수
+  sh.getRange(rowCnt, 1, 1, 3).merge().setValue("월별 수납 가구수");
+
+  const aFormulas = [];
+  const bFormulas = [];
+  const totFormulas = [];
+  const cntFormulas = [];
+  for (let i = 0; i < 12; i++) {
+    const col = colLetters[i];
+    aFormulas.push(aRows.length > 0 ? "=SUM(" + col + aStart + ":" + col + aEnd + ")" : 0);
+    bFormulas.push(bRows.length > 0 ? "=SUM(" + col + bStart + ":" + col + bEnd + ")" : 0);
+    totFormulas.push("=" + col + rowASum + "+" + col + rowBSum);
+    cntFormulas.push('=COUNTIF(' + col + startDataRow + ':' + col + allEnd + ', ">0") & "가구"');
+  }
+
+  sh.getRange(rowASum, 4, 1, 12).setFormulas([aFormulas]).setNumberFormat("#,##0").setHorizontalAlignment("right");
+  sh.getRange(rowBSum, 4, 1, 12).setFormulas([bFormulas]).setNumberFormat("#,##0").setHorizontalAlignment("right");
+  sh.getRange(rowTot,  4, 1, 12).setFormulas([totFormulas]).setNumberFormat("#,##0").setHorizontalAlignment("right");
+  sh.getRange(rowCnt,  4, 1, 12).setFormulas([cntFormulas]).setHorizontalAlignment("center");
+
+  // 소계/합계 행 스타일 (연파스텔 & 고대비, ₩ 없음)
+  sh.getRange(rowASum, 1, 1, totalCols).setBackground("#f2f5ff").setFontWeight("bold").setFontColor("#1e293b");
+  sh.getRange(rowBSum, 1, 1, totalCols).setBackground("#eef9f8").setFontWeight("bold").setFontColor("#1e293b");
+  sh.getRange(rowTot,  1, 1, totalCols).setBackground("#faf6ed").setFontWeight("bold").setFontColor("#0f172a");
+  sh.getRange(rowCnt,  1, 1, totalCols).setBackground("#f8fafc").setFontWeight("bold").setFontColor("#334155");
+  sh.getRange(rowASum, 1, 4, 3).setHorizontalAlignment("center");
+
+  // 전체 깔끔한 테두리
+  sh.getRange(2, 1, rowCnt - 1, totalCols).setBorder(true, true, true, true, true, true, "#cbd5e1", SpreadsheetApp.BorderStyle.SOLID);
+  sh.setFrozenRows(2);
+  sh.autoResizeColumns(1, totalCols);
+  return ordered.length;
+}
+
 function doGet(e) {
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const action = (e && e.parameter && e.parameter.action) ? e.parameter.action : "load";
+    const yearParam = Number((e && e.parameter && e.parameter.year) ? e.parameter.year : 2026);
     const nowStr = Utilities.formatDate(new Date(), "Asia/Seoul", "yyyy-MM-dd HH:mm:ss");
 
     if (action === "ping") {
@@ -146,15 +347,18 @@ function doGet(e) {
     const payments  = readSheetObjects(ss, SHEET_PAYMENTS);
     const repairs   = readSheetObjects(ss, SHEET_REPAIRS);
     const schedules = readSheetObjects(ss, SHEET_SCHEDULES);
+    const monthlyMatrix = readMonthlyMatrix(ss, yearParam);
 
     return jsonOut({
       ok: true,
       spreadsheetName: ss.getName(),
       syncedAt: nowStr,
+      matrixYear: yearParam,
       contracts: contracts,
       payments: payments,
       repairs: repairs,
-      schedules: schedules
+      schedules: schedules,
+      monthly_matrix: monthlyMatrix
     });
   } catch (err) {
     return jsonOut({ ok: false, error: String(err) });
@@ -176,7 +380,8 @@ function doPost(e) {
         SHEET_CONTRACTS,
         payload.contract_headers,
         payload.contracts,
-        ["연락처", "호수", "계약시작일", "계약만기일", "당월수납일", "안내발송일", "기준년월"]
+        ["연락처", "호수", "계약시작일", "계약만기일", "당월수납일", "안내발송일", "기준년월"],
+        ["보증금", "월세", "관리비"]
       );
     }
 
@@ -186,7 +391,8 @@ function doPost(e) {
         SHEET_PAYMENTS,
         payload.payment_headers,
         payload.payments,
-        ["호수", "수납일", "안내발송일"]
+        ["호수", "수납일", "안내발송일"],
+        ["수납금액"]
       );
     }
 
@@ -196,7 +402,8 @@ function doPost(e) {
         SHEET_REPAIRS,
         payload.repair_headers,
         payload.repairs,
-        ["호수", "수리일", "등록일시"]
+        ["호수", "수리일", "등록일시"],
+        ["비용"]
       );
     }
 
@@ -206,8 +413,13 @@ function doPost(e) {
         SHEET_SCHEDULES,
         payload.schedule_headers,
         payload.schedules,
-        ["호수", "일정일"]
+        ["호수", "일정일"],
+        []
       );
+    }
+
+    if (payload.monthly_matrix && Array.isArray(payload.monthly_matrix.rows)) {
+      counts.monthly_matrix = writeMonthlyMatrixSheet(ss, payload.monthly_matrix);
     }
 
     return jsonOut({
@@ -251,6 +463,50 @@ def build_export_dataframe(units: List[Dict[str, Any]], year: int, month: int) -
             }
         )
     return pd.DataFrame(rows, columns=CSV_COLUMNS)
+
+
+def build_monthly_matrix_payload(units: List[Dict[str, Any]], payments_raw: List[Dict[str, Any]], year: int) -> Dict[str, Any]:
+    pay_by_cid: Dict[int, Dict[int, Tuple[int, str]]] = {}
+    for p in payments_raw:
+        if db.parse_int_safe(p.get("year")) != int(year):
+            continue
+        cid = db.parse_int_safe(p.get("contract_id"))
+        mo = db.parse_int_safe(p.get("month"))
+        if not cid or not (1 <= mo <= 12):
+            continue
+        is_paid = str(p.get("status") or "") == "Paid"
+        amt = db.parse_int_safe(p.get("amount"))
+        if is_paid and amt <= 0:
+            amt = db.parse_int_safe(p.get("default_bill"))
+        if not is_paid:
+            amt = 0
+        pdate = str(p.get("payment_date") or "").strip()
+        pay_by_cid.setdefault(cid, {})[mo] = (amt, pdate)
+
+    matrix_rows = []
+    for u in units:
+        cid = int(u["id"])
+        m_map = pay_by_cid.get(cid, {})
+        row_obj: Dict[str, Any] = {
+            "dong": u["dong"],
+            "room_disp": f"{u['room']}호",
+            "tenant_name": u["tenant_name"],
+            "last_date": "",
+            "note": u["note"] or (
+                f"입주 {u['start_date']} / 만기 {u['expiry_date']}"
+                if u.get("start_date") else ""
+            ),
+        }
+        latest_date = ""
+        for m in range(1, 13):
+            amt, pdate = m_map.get(m, (0, ""))
+            row_obj[f"m{m}"] = amt
+            if amt > 0 and pdate:
+                latest_date = pdate
+        row_obj["last_date"] = latest_date
+        matrix_rows.append(row_obj)
+
+    return {"year": int(year), "rows": matrix_rows}
 
 
 def export_units_to_csv_bytes(units: List[Dict[str, Any]], year: int, month: int) -> bytes:
@@ -313,28 +569,36 @@ def ping_apps_script(url: str) -> Tuple[bool, str]:
 def push_to_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
     u = (url or "").strip()
     if not u.startswith("https://script.google.com/"):
-        return False, "먼저 [설정/연동 안내] 탭에서 Google Apps Script 웹앱 URL을 저장해 주세요."
+        return False, "먼저 [⚙️ 설정/연동] 탭에서 Google Apps Script 웹앱 URL을 저장해 주세요."
 
     units = db.get_contracts_with_status(year, month)
     df_contracts = build_export_dataframe(units, year, month)
     contracts_payload = df_contracts.to_dict(orient="records")
 
     payments_raw = db.get_all_payments()
-    payment_headers = ["contract_id", "동", "호수", "임차인명", "연도", "월", "상태", "수납일", "안내발송일"]
-    payments_payload = [
-        {
-            "contract_id": p["contract_id"],
-            "동": p["dong"] or "",
-            "호수": p["room"] or "",
-            "임차인명": p["tenant_name"] or "",
-            "연도": p["year"],
-            "월": p["month"],
-            "상태": "완납" if p["status"] == "Paid" else "미납",
-            "수납일": p["payment_date"] or "",
-            "안내발송일": p["alert_sent_date"] or "",
-        }
-        for p in payments_raw
+    payment_headers = [
+        "contract_id", "동", "호수", "임차인명", "연도", "월", "상태", "수납금액", "수납일", "안내발송일"
     ]
+    payments_payload = []
+    for p in payments_raw:
+        is_paid = p["status"] == "Paid"
+        amt = db.parse_int_safe(p.get("amount"))
+        if is_paid and amt <= 0:
+            amt = db.parse_int_safe(p.get("default_bill"))
+        payments_payload.append(
+            {
+                "contract_id": p["contract_id"],
+                "동": p["dong"] or "",
+                "호수": p["room"] or "",
+                "임차인명": p["tenant_name"] or "",
+                "연도": p["year"],
+                "월": p["month"],
+                "상태": "완납" if is_paid else "미납",
+                "수납금액": amt if is_paid else 0,
+                "수납일": p["payment_date"] or "",
+                "안내발송일": p["alert_sent_date"] or "",
+            }
+        )
 
     repairs_raw = db.list_repairs()
     repair_headers = ["id", "동", "호수", "수리일", "분류", "제목", "상세내역", "비용", "사진파일", "영수증파일", "등록일시"]
@@ -369,6 +633,8 @@ def push_to_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
         for s in schedules_raw
     ]
 
+    monthly_matrix = build_monthly_matrix_payload(units, payments_raw, year)
+
     body = {
         "contract_headers": CSV_COLUMNS,
         "contracts": contracts_payload,
@@ -378,6 +644,7 @@ def push_to_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
         "repairs": repairs_payload,
         "schedule_headers": schedule_headers,
         "schedules": schedules_payload,
+        "monthly_matrix": monthly_matrix,
         "meta": {"year": year, "month": month, "exportedAt": datetime.datetime.now().isoformat()},
     }
 
@@ -386,7 +653,7 @@ def push_to_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
             u,
             data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
             headers={"Content-Type": "application/json; charset=utf-8"},
-            timeout=25,
+            timeout=30,
             allow_redirects=True,
         )
         ok, data, msg = _parse_apps_script_response(resp)
@@ -398,13 +665,13 @@ def push_to_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
         db.set_setting("last_sync_dir", "구글 시트로 저장")
         return (
             True,
-            f"구글 시트 저장 완료! (임대현황 {counts.get('contracts', len(contracts_payload))}가구 · "
+            f"구글 시트 저장 완료! ({year}_월별수납금액표 · 임대현황 {counts.get('contracts', len(contracts_payload))}가구 · "
             f"수납이력 {counts.get('payments', len(payments_payload))}건 · "
             f"수리 {counts.get('repairs', len(repairs_payload))}건 · "
             f"일정 {counts.get('schedules', len(schedules_payload))}건)",
         )
     except requests.Timeout:
-        return False, "구글 시트 저장 시간 초과(25초). 잠시 후 다시 시도해 주세요."
+        return False, "구글 시트 저장 시간 초과(30초). 잠시 후 다시 시도해 주세요."
     except Exception as e:
         return False, f"구글 시트 저장 중 오류 발생: {e}"
 
@@ -412,10 +679,10 @@ def push_to_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
 def pull_from_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
     u = (url or "").strip()
     if not u.startswith("https://script.google.com/"):
-        return False, "먼저 [설정/연동 안내] 탭에서 Google Apps Script 웹앱 URL을 저장해 주세요."
+        return False, "먼저 [⚙️ 설정/연동] 탭에서 Google Apps Script 웹앱 URL을 저장해 주세요."
 
     try:
-        resp = requests.get(u, params={"action": "load"}, timeout=25, allow_redirects=True)
+        resp = requests.get(u, params={"action": "load", "year": year}, timeout=30, allow_redirects=True)
         ok, data, msg = _parse_apps_script_response(resp)
         if not ok:
             return False, msg
@@ -424,6 +691,8 @@ def pull_from_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
         payments = data.get("payments") or []
         repairs = data.get("repairs") or []
         schedules = data.get("schedules") or []
+        monthly_matrix = data.get("monthly_matrix") or []
+        matrix_year = db.parse_int_safe(data.get("matrixYear")) or year
 
         if not contracts:
             return False, "구글 시트 [임대현황_39가구]에 불러올 데이터가 없습니다. 먼저 [구글 시트로 저장]을 실행해 주세요."
@@ -435,6 +704,8 @@ def pull_from_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
             payments_rows=payments if payments else None,
             repairs_rows=repairs if repairs else None,
             schedules_rows=schedules if schedules else None,
+            monthly_matrix_rows=monthly_matrix if monthly_matrix else None,
+            matrix_year=matrix_year,
         )
         now_str = data.get("syncedAt") or datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         db.set_setting("last_sync_at", now_str)
@@ -445,6 +716,6 @@ def pull_from_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
             f"수납반영 {res['payments_synced']}건 · 수리추가 {res['repairs_synced']}건 · 일정추가 {res['schedules_synced']}건)",
         )
     except requests.Timeout:
-        return False, "구글 시트 불러오기 시간 초과(25초). 잠시 후 다시 시도해 주세요."
+        return False, "구글 시트 불러오기 시간 초과(30초). 잠시 후 다시 시도해 주세요."
     except Exception as e:
         return False, f"구글 시트 불러오기 중 오류 발생: {e}"
