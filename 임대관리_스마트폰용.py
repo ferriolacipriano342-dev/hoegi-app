@@ -422,10 +422,11 @@ st.markdown(
         }}
 
         /* ==============================================================
-           모던 고대비 하위 메뉴 (5개 탭: WAI-ARIA + BaseWeb 이중 셀렉터)
+           모던 고대비 하위 메뉴 (5개 탭: React Aria [data-testid="stTab"] 완벽 대응)
            ============================================================== */
         div[data-baseweb="tab-list"],
         [role="tablist"] {{
+            display: flex !important;
             gap: 8px !important;
             flex-wrap: wrap !important;
             justify-content: center !important;
@@ -434,61 +435,73 @@ st.markdown(
             border-radius: 15px !important;
             border: 1.5px solid #cbd5e1 !important;
             margin-bottom: 16px !important;
+            box-shadow: none !important;
         }}
-        button[data-baseweb="tab"],
-        button[role="tab"] {{
+        [role="tab"],
+        [data-testid="stTab"] {{
             border-radius: 11px !important;
-            padding: 11px 18px !important;
-            min-height: 44px !important;
+            padding: 11px 16px !important;
+            min-height: 46px !important;
             height: auto !important;
             font-weight: 800 !important;
-            font-size: 0.96rem !important;
+            font-size: 0.98rem !important;
             flex: 1 1 130px !important;
+            display: flex !important;
+            align-items: center !important;
             justify-content: center !important;
             color: #0b1220 !important;
             background: #ffffff !important;
             border: 1.5px solid #cbd5e1 !important;
-            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08) !important;
+            box-shadow: 0 2px 4px rgba(15, 23, 42, 0.08) !important;
             transition: all 0.16s ease !important;
+            cursor: pointer !important;
         }}
-        button[data-baseweb="tab"] p,
-        button[role="tab"] p,
-        button[role="tab"] div {{
+        [role="tab"] p,
+        [role="tab"] div,
+        [role="tab"] span,
+        [data-testid="stTab"] p {{
             color: #0b1220 !important;
             font-weight: 800 !important;
-            font-size: 0.96rem !important;
+            font-size: 0.98rem !important;
+            margin: 0 !important;
         }}
-        button[data-baseweb="tab"]:hover,
-        button[role="tab"]:hover {{
+        [role="tab"]:hover,
+        [data-testid="stTab"]:hover {{
             background: #f1f5f9 !important;
             border-color: #0f2347 !important;
         }}
-        button[data-baseweb="tab"][aria-selected="true"],
-        button[role="tab"][aria-selected="true"] {{
+        [role="tab"][aria-selected="true"],
+        [data-testid="stTab"][aria-selected="true"],
+        [data-testid="stTab"][data-selected="true"] {{
             background: linear-gradient(135deg, #0f2347 0%, #1d3c74 100%) !important;
             color: #ffffff !important;
             border-color: #0f2347 !important;
-            box-shadow: 0 4px 12px rgba(15, 35, 71, 0.3) !important;
+            box-shadow: 0 4px 12px rgba(15, 35, 71, 0.32) !important;
         }}
-        button[data-baseweb="tab"][aria-selected="true"] p,
-        button[role="tab"][aria-selected="true"] p,
-        button[role="tab"][aria-selected="true"] div {{
+        [role="tab"][aria-selected="true"] p,
+        [role="tab"][aria-selected="true"] div,
+        [role="tab"][aria-selected="true"] span,
+        [data-testid="stTab"][aria-selected="true"] p,
+        [data-testid="stTab"][data-selected="true"] p {{
             color: #ffffff !important;
             font-weight: 800 !important;
         }}
         div[data-baseweb="tab-highlight"],
-        div[data-baseweb="tab-border"] {{
+        div[data-baseweb="tab-border"],
+        [data-testid="stTab"] .react-aria-SelectionIndicator,
+        .react-aria-SelectionIndicator {{
             display: none !important;
         }}
         @media (max-width: 640px) {{
-            button[data-baseweb="tab"],
-            button[role="tab"] {{
+            [role="tab"],
+            [data-testid="stTab"] {{
                 flex: 1 1 44% !important;
                 padding: 9px 10px !important;
-                font-size: 0.88rem !important;
+                font-size: 0.9rem !important;
             }}
-            button[role="tab"] p {{
-                font-size: 0.88rem !important;
+            [role="tab"] p,
+            [data-testid="stTab"] p {{
+                font-size: 0.9rem !important;
             }}
         }}
 
