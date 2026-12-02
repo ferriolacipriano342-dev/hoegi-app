@@ -1,0 +1,940 @@
+import datetime
+import os
+import re
+import shutil
+import sqlite3
+from typing import Any, Dict, List, Optional, Tuple
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+MOBILE_DB_PATH = os.path.join(BASE_DIR, "임대관리_스마트폰용.db")
+CLOUD_FALLBACK_DB_PATH = os.path.join(BASE_DIR, "rental_management.db")
+UPLOAD_REPAIR_DIR = os.path.join(BASE_DIR, "임대관리_스마트폰_업로드", "repairs")
+
+DEFAULT_PRO_GOOGLE_EMAIL = "ferriolacipriano342@gmail.com"
+DEFAULT_LAW_OC_ID = "sdgpks21"
+APP_PUBLIC_URL = "https://twlxfvbliagbpo96tnpvri.streamlit.app/"
+
+
+def get_active_db_path() -> str:
+    if os.path.exists(MOBILE_DB_PATH):
+        return MOBILE_DB_PATH
+    if os.path.exists(CLOUD_FALLBACK_DB_PATH):
+        return CLOUD_FALLBACK_DB_PATH
+    return MOBILE_DB_PATH
+
+
+def get_db() -> sqlite3.Connection:
+    conn = sqlite3.connect(get_active_db_path(), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def init_tables() -> None:
+    os.makedirs(UPLOAD_REPAIR_DIR, exist_ok=True)
+    conn = get_db()
+    cur = conn.cursor()
+
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS contracts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            dong TEXT NOT NULL,
+            room TEXT NOT NULL,
+            tenant_name TEXT NOT NULL,
+            deposit INTEGER DEFAULT 0,
+            rent INTEGER DEFAULT 0,
+            maintenance_fee INTEGER DEFAULT 0,
+            expiry_date TEXT,
+            note TEXT,
+            phone TEXT DEFAULT '',
+            start_date TEXT DEFAULT '',
+            report_status TEXT DEFAULT '미완료',
+            occupancy_status TEXT DEFAULT '입주'
+        )
+        """
+    )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            contract_id INTEGER,
+            year INTEGER,
+            month INTEGER,
+            status TEXT DEFAULT 'Unpaid',
+            payment_date TEXT,
+            alert_sent_date TEXT,
+            FOREIGN KEY (contract_id) REFERENCES contracts(id) ON DELETE CASCADE
+        )
+        """
+    )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS schedules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            dong TEXT,
+            room TEXT,
+            title TEXT,
+            event_date TEXT,
+            description TEXT
+        )
+        """
+    )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS repairs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            dong TEXT,
+            room TEXT,
+            repair_date TEXT,
+            category TEXT,
+            title TEXT,
+            description TEXT,
+            cost INTEGER DEFAULT 0,
+            photo_path TEXT DEFAULT '',
+            receipt_path TEXT DEFAULT '',
+            created_at TEXT
+        )
+        """
+    )
+    cur.execute(
+        "CREATE TABLE IF NOT EXISTS app_assets (key TEXT PRIMARY KEY, mime TEXT, b64 TEXT)"
+    )
+    cur.execute(
+        "CREATE TABLE IF NOT EXISTS law_search_cache (cache_key TEXT PRIMARY KEY, json_data TEXT)"
+    )
+    cur.execute(
+        "CREATE TABLE IF NOT EXISTS law_detail_cache (detail_key TEXT PRIMARY KEY, json_data TEXT)"
+    )
+    cur.execute(
+        "CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT DEFAULT '')"
+    )
+
+    # 기존 contracts 테이블에 신규 컬럼 안전 추가 (기존 데이터 100% 보존)
+    cur.execute("PRAGMA table_info(contracts)")
+    cols = {row[1] for row in cur.fetchall()}
+    migrations = [
+        ("phone", "ALTER TABLE contracts ADD COLUMN phone TEXT DEFAULT ''"),
+        ("start_date", "ALTER TABLE contracts ADD COLUMN start_date TEXT DEFAULT ''"),
+        ("report_status", "ALTER TABLE contracts ADD COLUMN report_status TEXT DEFAULT '미완료'"),
+        ("occupancy_status", "ALTER TABLE contracts ADD COLUMN occupancy_status TEXT DEFAULT '입주'"),
+    ]
+    for col_name, ddl in migrations:
+        if col_name not in cols:
+            cur.execute(ddl)
+
+    # 기존 빈 값 정리 (NULL 방지)
+    cur.execute(
+        "UPDATE contracts SET report_status = '미완료' WHERE report_status IS NULL OR TRIM(report_status) = ''"
+    )
+    cur.execute(
+        """
+        UPDATE contracts
+        SET occupancy_status = CASE
+            WHEN TRIM(COALESCE(tenant_name, '')) = '' OR tenant_name LIKE '%공실%' THEN '공실'
+            ELSE '입주'
+        END
+        WHERE occupancy_status IS NULL OR TRIM(occupancy_status) = ''
+        """
+    )
+
+    conn.commit()
+    conn.close()
+
+
+# ==============================================================================
+# 설정(app_settings) CRUD
+# ==============================================================================
+def get_setting(key: str, default: str = "") -> str:
+    conn = get_db()
+    row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+    conn.close()
+    if row and row["value"] is not None:
+        return str(row["value"])
+    return default
+
+
+def set_setting(key: str, value: str) -> None:
+    conn = get_db()
+    conn.execute(
+        """
+        INSERT INTO app_settings (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        """,
+        (key, str(value or "")),
+    )
+    conn.commit()
+    conn.close()
+
+
+# ==============================================================================
+# 헬퍼: 날짜/호실 파싱
+# ==============================================================================
+def parse_date_safe(val: Any) -> Optional[datetime.date]:
+    s = str(val or "").strip()
+    if not s or s.lower() in ("nan", "none", "nat"):
+        return None
+    s = s.replace(".", "-").replace("/", "-")
+    m = re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})", s)
+    if not m:
+        return None
+    try:
+        return datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+
+
+def parse_int_safe(val: Any) -> int:
+    if val is None:
+        return 0
+    if isinstance(val, (int, float)):
+        try:
+            if val != val:  # NaN
+                return 0
+            return int(round(val))
+        except Exception:
+            return 0
+    cleaned = re.sub(r"[^0-9\-]", "", str(val).strip())
+    if not cleaned or cleaned == "-":
+        return 0
+    try:
+        return int(cleaned)
+    except ValueError:
+        return 0
+
+
+def parse_room_label(room_label: str, dong_fallback: str = "", room_fallback: str = "") -> Tuple[str, str]:
+    dong = str(dong_fallback or "").strip()
+    room = str(room_fallback or "").strip()
+    if dong and room:
+        room = room.replace("호", "").strip()
+        return dong, room
+
+    txt = str(room_label or "").strip()
+    m = re.match(r"^\s*([A-Za-z가-힣0-9]+동)\s*[-/]?\s*([0-9A-Za-z가-힣]+)\s*호?\s*$", txt)
+    if m:
+        return m.group(1).strip(), m.group(2).replace("호", "").strip()
+    if txt:
+        parts = txt.split()
+        if len(parts) >= 2:
+            return parts[0].strip(), parts[1].replace("호", "").strip()
+        return dong or "A동", txt.replace("호", "").strip()
+    return dong or "A동", room or "0"
+
+
+def format_won(amount: int) -> str:
+    return f"{parse_int_safe(amount):,}원"
+
+
+def format_manwon(amount: int) -> str:
+    val = parse_int_safe(amount)
+    if val == 0:
+        return "0원"
+    if val >= 10000 and val % 10000 == 0:
+        man = val // 10000
+        if man >= 10000:
+            eok = man // 10000
+            rem = man % 10000
+            return f"{eok}억 {rem:,}만원" if rem else f"{eok}억원"
+        return f"{man:,}만원"
+    return f"{val:,}원"
+
+
+# ==============================================================================
+# 계약 + 당월 수납 + 만기/신고 상태 통합 조회
+# ==============================================================================
+def get_contracts_with_status(year: int, month: int) -> List[Dict[str, Any]]:
+    conn = get_db()
+    cur = conn.cursor()
+
+    cur.execute(
+        """
+        SELECT id, dong, room, tenant_name, COALESCE(phone, '') AS phone,
+               COALESCE(deposit, 0) AS deposit,
+               COALESCE(rent, 0) AS rent,
+               COALESCE(maintenance_fee, 0) AS maintenance_fee,
+               COALESCE(start_date, '') AS start_date,
+               COALESCE(expiry_date, '') AS expiry_date,
+               COALESCE(report_status, '미완료') AS report_status,
+               COALESCE(occupancy_status, '입주') AS occupancy_status,
+               COALESCE(note, '') AS note
+        FROM contracts
+        ORDER BY dong ASC, CAST(room AS INTEGER) ASC, room ASC
+        """
+    )
+    contracts = [dict(r) for r in cur.fetchall()]
+
+    cur.execute(
+        """
+        SELECT contract_id, status, COALESCE(payment_date, '') AS payment_date,
+               COALESCE(alert_sent_date, '') AS alert_sent_date
+        FROM payments
+        WHERE year = ? AND month = ?
+        """,
+        (year, month),
+    )
+    pay_map = {r["contract_id"]: dict(r) for r in cur.fetchall()}
+
+    cur.execute(
+        """
+        SELECT dong, REPLACE(room, '호', '') AS room_clean, COUNT(*) AS cnt,
+               MAX(repair_date) AS last_repair_date,
+               GROUP_CONCAT(repair_date || ' ' || title, ' / ') AS summary
+        FROM repairs
+        GROUP BY dong, room_clean
+        """
+    )
+    repair_map = {(r["dong"], r["room_clean"]): dict(r) for r in cur.fetchall()}
+    conn.close()
+
+    today = datetime.date.today()
+    enriched: List[Dict[str, Any]] = []
+
+    for c in contracts:
+        cid = c["id"]
+        room_clean = str(c["room"]).replace("호", "").strip()
+        c["room"] = room_clean
+        c["room_label"] = f"{c['dong']} {room_clean}호"
+        c["total_bill"] = parse_int_safe(c["rent"]) + parse_int_safe(c["maintenance_fee"])
+
+        tname = (c["tenant_name"] or "").strip()
+        occ = (c["occupancy_status"] or "").strip()
+        if occ == "공실" or not tname or "공실" in tname:
+            c["occupancy_status"] = "공실"
+            c["is_vacant"] = True
+        else:
+            c["occupancy_status"] = "입주"
+            c["is_vacant"] = False
+
+        pinfo = pay_map.get(cid, {})
+        raw_status = pinfo.get("status", "Unpaid")
+        c["pay_status_raw"] = raw_status
+        c["pay_status_kr"] = "완납" if raw_status == "Paid" else ("공실" if c["is_vacant"] else "미납")
+        c["payment_date"] = pinfo.get("payment_date", "")
+        c["alert_sent_date"] = pinfo.get("alert_sent_date", "")
+        c["is_paid"] = (raw_status == "Paid")
+        c["is_unpaid"] = (not c["is_vacant"]) and (not c["is_paid"])
+
+        # 계약 만기 계산 (2개월 = 60일 이내 또는 만료 경과)
+        exp_date = parse_date_safe(c["expiry_date"])
+        c["expiry_days"] = None
+        c["expiry_state"] = "none"  # expired / soon / normal / none
+        c["expiry_badge"] = "만기 미입력"
+        c["is_expiring_2m"] = False
+        if exp_date:
+            delta = (exp_date - today).days
+            c["expiry_days"] = delta
+            if delta < 0:
+                c["expiry_state"] = "expired"
+                c["expiry_badge"] = f"만료 {abs(delta)}일 경과"
+                c["is_expiring_2m"] = not c["is_vacant"]
+            elif delta <= 60:
+                c["expiry_state"] = "soon"
+                c["expiry_badge"] = f"만기 D-{delta}"
+                c["is_expiring_2m"] = not c["is_vacant"]
+            else:
+                c["expiry_state"] = "normal"
+                months_left = delta // 30
+                c["expiry_badge"] = f"{months_left}개월 남음 (D-{delta})"
+
+        # 주택임대차신고 여부
+        rep_status = (c["report_status"] or "미완료").strip()
+        if rep_status not in ("완료", "미완료", "대상아님"):
+            rep_status = "미완료"
+        c["report_status"] = rep_status
+        c["is_unreported"] = (not c["is_vacant"]) and (rep_status == "미완료")
+
+        # 수선 이력 요약
+        rinfo = repair_map.get((c["dong"], room_clean), {})
+        c["repair_count"] = rinfo.get("cnt", 0)
+        c["repair_summary"] = rinfo.get("summary", "") or ""
+        enriched.append(c)
+
+    return enriched
+
+
+def compute_dashboard_metrics(units: List[Dict[str, Any]]) -> Dict[str, Any]:
+    total = len(units)
+    occupied = [u for u in units if not u["is_vacant"]]
+    vacant = [u for u in units if u["is_vacant"]]
+    unpaid = [u for u in units if u["is_unpaid"]]
+    paid = [u for u in units if not u["is_vacant"] and u["is_paid"]]
+    expiring_2m = [u for u in units if u["is_expiring_2m"]]
+    expired_only = [u for u in expiring_2m if (u["expiry_days"] or 0) < 0]
+    unreported = [u for u in units if u["is_unreported"]]
+
+    expected_total = sum(u["total_bill"] for u in occupied)
+    paid_total = sum(u["total_bill"] for u in paid)
+    unpaid_total = sum(u["total_bill"] for u in unpaid)
+
+    return {
+        "total_count": total,
+        "occupied_count": len(occupied),
+        "vacant_count": len(vacant),
+        "occupancy_rate": round((len(occupied) / total * 100), 1) if total else 0.0,
+        "paid_count": len(paid),
+        "unpaid_count": len(unpaid),
+        "expected_total": expected_total,
+        "paid_total": paid_total,
+        "unpaid_total": unpaid_total,
+        "expiring_2m_count": len(expiring_2m),
+        "expired_count": len(expired_only),
+        "unreported_count": len(unreported),
+    }
+
+
+# ==============================================================================
+# 수납 / 계약 CRUD
+# ==============================================================================
+def set_payment_status(contract_id: int, year: int, month: int, paid: bool, payment_date: str = "") -> None:
+    conn = get_db()
+    cur = conn.cursor()
+    status = "Paid" if paid else "Unpaid"
+    pdate = payment_date if payment_date else (datetime.date.today().isoformat() if paid else "")
+
+    row = cur.execute(
+        "SELECT id FROM payments WHERE contract_id = ? AND year = ? AND month = ?",
+        (contract_id, year, month),
+    ).fetchone()
+    if row:
+        cur.execute(
+            "UPDATE payments SET status = ?, payment_date = ? WHERE id = ?",
+            (status, pdate, row["id"]),
+        )
+    else:
+        cur.execute(
+            """
+            INSERT INTO payments (contract_id, year, month, status, payment_date, alert_sent_date)
+            VALUES (?, ?, ?, ?, ?, '')
+            """,
+            (contract_id, year, month, status, pdate),
+        )
+    conn.commit()
+    conn.close()
+
+
+def mark_alert_sent(contract_id: int, year: int, month: int) -> None:
+    conn = get_db()
+    cur = conn.cursor()
+    today_str = datetime.date.today().isoformat()
+    row = cur.execute(
+        "SELECT id FROM payments WHERE contract_id = ? AND year = ? AND month = ?",
+        (contract_id, year, month),
+    ).fetchone()
+    if row:
+        cur.execute("UPDATE payments SET alert_sent_date = ? WHERE id = ?", (today_str, row["id"]))
+    else:
+        cur.execute(
+            """
+            INSERT INTO payments (contract_id, year, month, status, payment_date, alert_sent_date)
+            VALUES (?, ?, ?, 'Unpaid', '', ?)
+            """,
+            (contract_id, year, month, today_str),
+        )
+    conn.commit()
+    conn.close()
+
+
+def upsert_contract(data: Dict[str, Any], contract_id: Optional[int] = None) -> int:
+    conn = get_db()
+    cur = conn.cursor()
+
+    dong = str(data.get("dong", "A동")).strip()
+    room = str(data.get("room", "")).replace("호", "").strip()
+    tenant_name = str(data.get("tenant_name", "")).strip()
+    phone = str(data.get("phone", "")).strip()
+    deposit = parse_int_safe(data.get("deposit", 0))
+    rent = parse_int_safe(data.get("rent", 0))
+    maintenance_fee = parse_int_safe(data.get("maintenance_fee", 0))
+    start_date = str(data.get("start_date", "")).strip()
+    expiry_date = str(data.get("expiry_date", "")).strip()
+    report_status = str(data.get("report_status", "미완료")).strip() or "미완료"
+    occupancy_status = str(data.get("occupancy_status", "입주")).strip() or "입주"
+    if not tenant_name or "공실" in tenant_name:
+        occupancy_status = "공실"
+        if not tenant_name:
+            tenant_name = "공실"
+    note = str(data.get("note", "")).strip()
+
+    if contract_id:
+        cur.execute(
+            """
+            UPDATE contracts
+            SET dong = ?, room = ?, tenant_name = ?, phone = ?,
+                deposit = ?, rent = ?, maintenance_fee = ?,
+                start_date = ?, expiry_date = ?,
+                report_status = ?, occupancy_status = ?, note = ?
+            WHERE id = ?
+            """,
+            (
+                dong, room, tenant_name, phone,
+                deposit, rent, maintenance_fee,
+                start_date, expiry_date,
+                report_status, occupancy_status, note,
+                contract_id,
+            ),
+        )
+        cid = contract_id
+    else:
+        cur.execute(
+            """
+            INSERT INTO contracts (
+                dong, room, tenant_name, phone,
+                deposit, rent, maintenance_fee,
+                start_date, expiry_date,
+                report_status, occupancy_status, note
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                dong, room, tenant_name, phone,
+                deposit, rent, maintenance_fee,
+                start_date, expiry_date,
+                report_status, occupancy_status, note,
+            ),
+        )
+        cid = cur.lastrowid
+
+    conn.commit()
+    conn.close()
+    return int(cid)
+
+
+def delete_contract(contract_id: int) -> None:
+    conn = get_db()
+    conn.execute("DELETE FROM contracts WHERE id = ?", (contract_id,))
+    conn.commit()
+    conn.close()
+
+
+# ==============================================================================
+# 수리·보수 CRUD
+# ==============================================================================
+def list_repairs() -> List[Dict[str, Any]]:
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM repairs ORDER BY repair_date DESC, id DESC").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def save_uploaded_repair_image(uploaded_file, prefix: str) -> str:
+    if uploaded_file is None:
+        return ""
+    os.makedirs(UPLOAD_REPAIR_DIR, exist_ok=True)
+    ext = os.path.splitext(uploaded_file.name)[1].lower() or ".jpg"
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    fname = f"{prefix}_{stamp}{ext}"
+    fpath = os.path.join(UPLOAD_REPAIR_DIR, fname)
+    with open(fpath, "wb") as f:
+        f.write(uploaded_file.getbuffer())
+    return fname
+
+
+def resolve_repair_image_path(stored_path: str) -> Optional[str]:
+    if not stored_path:
+        return None
+    if os.path.exists(stored_path):
+        return stored_path
+    candidate = os.path.join(UPLOAD_REPAIR_DIR, os.path.basename(stored_path))
+    if os.path.exists(candidate):
+        return candidate
+    return None
+
+
+def add_repair(
+    dong: str,
+    room: str,
+    repair_date: str,
+    category: str,
+    title: str,
+    description: str,
+    cost: int,
+    photo_path: str = "",
+    receipt_path: str = "",
+    also_add_schedule: bool = True,
+) -> int:
+    conn = get_db()
+    cur = conn.cursor()
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    cur.execute(
+        """
+        INSERT INTO repairs (
+            dong, room, repair_date, category, title, description,
+            cost, photo_path, receipt_path, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            dong,
+            room,
+            repair_date,
+            category,
+            title,
+            description,
+            parse_int_safe(cost),
+            photo_path,
+            receipt_path,
+            now_str,
+        ),
+    )
+    rid = cur.lastrowid
+    if also_add_schedule:
+        rm_disp = room if room in ("공통", "전체") or room.endswith("호") else f"{room}호"
+        cur.execute(
+            """
+            INSERT INTO schedules (dong, room, title, event_date, description)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                dong,
+                rm_disp,
+                f"[보수공사] {title} ({format_won(cost)})",
+                repair_date,
+                f"분류: {category} | 비용: {format_won(cost)} | 내역: {description}",
+            ),
+        )
+    conn.commit()
+    conn.close()
+    return int(rid)
+
+
+def delete_repair(repair_id: int) -> None:
+    conn = get_db()
+    conn.execute("DELETE FROM repairs WHERE id = ?", (repair_id,))
+    conn.commit()
+    conn.close()
+
+
+# ==============================================================================
+# 일정(schedules) CRUD
+# ==============================================================================
+def list_schedules() -> List[Dict[str, Any]]:
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM schedules ORDER BY event_date DESC, id DESC").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def add_schedule(dong: str, room: str, title: str, event_date: str, description: str) -> int:
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO schedules (dong, room, title, event_date, description)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (dong, room, title, event_date, description),
+    )
+    sid = cur.lastrowid
+    conn.commit()
+    conn.close()
+    return int(sid)
+
+
+def delete_schedule(schedule_id: int) -> None:
+    conn = get_db()
+    conn.execute("DELETE FROM schedules WHERE id = ?", (schedule_id,))
+    conn.commit()
+    conn.close()
+
+
+# ==============================================================================
+# 전체 테이블 스냅샷 / 복원 (구글 시트 & CSV 백업용)
+# ==============================================================================
+def get_all_payments() -> List[Dict[str, Any]]:
+    conn = get_db()
+    rows = conn.execute(
+        """
+        SELECT p.id, p.contract_id, c.dong, c.room, c.tenant_name,
+               p.year, p.month, p.status,
+               COALESCE(p.payment_date, '') AS payment_date,
+               COALESCE(p.alert_sent_date, '') AS alert_sent_date
+        FROM payments p
+        LEFT JOIN contracts c ON p.contract_id = c.id
+        ORDER BY p.year DESC, p.month DESC, c.dong ASC, CAST(c.room AS INTEGER) ASC
+        """
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def create_db_safety_snapshot() -> Optional[str]:
+    db_path = get_active_db_path()
+    if not os.path.exists(db_path):
+        return None
+    snap_dir = os.path.join(BASE_DIR, ".auto_backups")
+    os.makedirs(snap_dir, exist_ok=True)
+    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    dst = os.path.join(snap_dir, f"backup_{ts}.db")
+    shutil.copy2(db_path, dst)
+    # 최근 5개 스냅샷만 유지
+    snaps = sorted(
+        [os.path.join(snap_dir, f) for f in os.listdir(snap_dir) if f.endswith(".db")]
+    )
+    for old in snaps[:-5]:
+        try:
+            os.remove(old)
+        except OSError:
+            pass
+    return dst
+
+
+def restore_contracts_and_optional_tables(
+    contract_rows: List[Dict[str, Any]],
+    year: int,
+    month: int,
+    payments_rows: Optional[List[Dict[str, Any]]] = None,
+    repairs_rows: Optional[List[Dict[str, Any]]] = None,
+    schedules_rows: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, int]:
+    """CSV 또는 구글 시트에서 가져온 데이터를 기존 DB에 안전하게 병합/복원합니다."""
+    create_db_safety_snapshot()
+    conn = get_db()
+    cur = conn.cursor()
+
+    updated = 0
+    inserted = 0
+    payments_synced = 0
+    room_to_cid: Dict[Tuple[str, str], int] = {}
+
+    # 기존 (dong, room) -> id 매핑 로드
+    for r in cur.execute("SELECT id, dong, room FROM contracts").fetchall():
+        room_to_cid[(str(r["dong"]).strip(), str(r["room"]).replace("호", "").strip())] = int(r["id"])
+
+    for row in contract_rows:
+        # 한글/영문 컬럼명 모두 폭넓게 허용
+        def pick(*keys: str, default: Any = "") -> Any:
+            for k in keys:
+                if k in row and row[k] is not None and str(row[k]).strip() not in ("", "nan", "None", "NaN"):
+                    return row[k]
+            return default
+
+        dong_val = str(pick("동", "dong", default="")).strip()
+        room_val = str(pick("호수", "room", default="")).strip()
+        room_label = str(pick("호실", "room_label", default="")).strip()
+        dong, room = parse_room_label(room_label, dong_val, room_val)
+        if not room or room == "0":
+            continue
+
+        tenant_name = str(pick("임차인명", "임차인", "tenant_name", default="공실")).strip()
+        phone = str(pick("연락처", "전화번호", "phone", default="")).strip()
+        deposit = parse_int_safe(pick("보증금", "deposit", default=0))
+        rent = parse_int_safe(pick("월세", "rent", default=0))
+        maintenance_fee = parse_int_safe(pick("관리비", "maintenance_fee", default=0))
+
+        start_raw = str(pick("계약시작일", "start_date", default="")).strip()
+        start_dt = parse_date_safe(start_raw)
+        start_date = start_dt.isoformat() if start_dt else start_raw
+
+        exp_raw = str(pick("계약만기일", "만기일", "expiry_date", default="")).strip()
+        exp_dt = parse_date_safe(exp_raw)
+        expiry_date = exp_dt.isoformat() if exp_dt else exp_raw
+
+        report_status = str(pick("주택임대차신고여부", "임대차신고여부", "report_status", default="미완료")).strip()
+        if report_status in ("Y", "Yes", "TRUE", "true", "O", "완료", "신고완료"):
+            report_status = "완료"
+        elif report_status in ("대상아님", "제외", "N/A"):
+            report_status = "대상아님"
+        else:
+            report_status = "미완료"
+
+        occ_raw = str(pick("입주상태", "occupancy_status", default="")).strip()
+        if occ_raw in ("공실", "비어있음", "vacant") or not tenant_name or "공실" in tenant_name:
+            occupancy_status = "공실"
+            if not tenant_name:
+                tenant_name = "공실"
+        else:
+            occupancy_status = "입주"
+
+        note = str(pick("비고(민원·수선이력)", "비고", "note", default="")).strip()
+
+        raw_cid = parse_int_safe(pick("contract_id", "id", default=0))
+        target_cid = None
+        if raw_cid > 0:
+            exists = cur.execute("SELECT id FROM contracts WHERE id = ?", (raw_cid,)).fetchone()
+            if exists:
+                target_cid = raw_cid
+        if target_cid is None:
+            target_cid = room_to_cid.get((dong, room))
+
+        if target_cid:
+            cur.execute(
+                """
+                UPDATE contracts
+                SET dong = ?, room = ?, tenant_name = ?, phone = ?,
+                    deposit = ?, rent = ?, maintenance_fee = ?,
+                    start_date = ?, expiry_date = ?,
+                    report_status = ?, occupancy_status = ?, note = ?
+                WHERE id = ?
+                """,
+                (
+                    dong, room, tenant_name, phone,
+                    deposit, rent, maintenance_fee,
+                    start_date, expiry_date,
+                    report_status, occupancy_status, note,
+                    target_cid,
+                ),
+            )
+            updated += 1
+        else:
+            cur.execute(
+                """
+                INSERT INTO contracts (
+                    dong, room, tenant_name, phone,
+                    deposit, rent, maintenance_fee,
+                    start_date, expiry_date,
+                    report_status, occupancy_status, note
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    dong, room, tenant_name, phone,
+                    deposit, rent, maintenance_fee,
+                    start_date, expiry_date,
+                    report_status, occupancy_status, note,
+                ),
+            )
+            target_cid = int(cur.lastrowid)
+            inserted += 1
+
+        room_to_cid[(dong, room)] = target_cid
+
+        # 당월 수납상태 반영
+        pay_str = str(pick("당월수납상태", "수납상태", "pay_status", default="")).strip()
+        if pay_str and occupancy_status != "공실":
+            # 기준년월 컬럼이 있으면 해당 연/월 우선 사용
+            ym_str = str(pick("기준년월", "year_month", default="")).strip()
+            p_year, p_month = year, month
+            m_ym = re.match(r"(\d{4})[-./](\d{1,2})", ym_str)
+            if m_ym:
+                p_year, p_month = int(m_ym.group(1)), int(m_ym.group(2))
+
+            p_status = "Paid" if pay_str in ("완납", "Paid", "paid", "납부", "완료", "O") else "Unpaid"
+            p_date = str(pick("당월수납일", "payment_date", default="")).strip()
+            if p_status == "Paid" and not p_date:
+                p_date = datetime.date.today().isoformat()
+
+            ex_p = cur.execute(
+                "SELECT id FROM payments WHERE contract_id = ? AND year = ? AND month = ?",
+                (target_cid, p_year, p_month),
+            ).fetchone()
+            if ex_p:
+                cur.execute(
+                    "UPDATE payments SET status = ?, payment_date = ? WHERE id = ?",
+                    (p_status, p_date, ex_p["id"]),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO payments (contract_id, year, month, status, payment_date, alert_sent_date)
+                    VALUES (?, ?, ?, ?, ?, '')
+                    """,
+                    (target_cid, p_year, p_month, p_status, p_date),
+                )
+            payments_synced += 1
+
+    # 구글 시트의 월별수납이력 시트가 함께 온 경우 병합
+    if payments_rows:
+        for pr in payments_rows:
+            d_val = str(pr.get("동") or pr.get("dong") or "").strip()
+            r_val = str(pr.get("호수") or pr.get("room") or "").replace("호", "").strip()
+            cid = room_to_cid.get((d_val, r_val)) or parse_int_safe(pr.get("contract_id"))
+            yr = parse_int_safe(pr.get("연도") or pr.get("year"))
+            mo = parse_int_safe(pr.get("월") or pr.get("month"))
+            if not cid or not yr or not mo:
+                continue
+            st_raw = str(pr.get("상태") or pr.get("status") or "Unpaid").strip()
+            st_val = "Paid" if st_raw in ("Paid", "완납") else "Unpaid"
+            pdate = str(pr.get("수납일") or pr.get("payment_date") or "").strip()
+            adate = str(pr.get("안내발송일") or pr.get("alert_sent_date") or "").strip()
+            ex = cur.execute(
+                "SELECT id FROM payments WHERE contract_id = ? AND year = ? AND month = ?",
+                (cid, yr, mo),
+            ).fetchone()
+            if ex:
+                cur.execute(
+                    "UPDATE payments SET status = ?, payment_date = ?, alert_sent_date = ? WHERE id = ?",
+                    (st_val, pdate, adate, ex["id"]),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO payments (contract_id, year, month, status, payment_date, alert_sent_date)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (cid, yr, mo, st_val, pdate, adate),
+                )
+            payments_synced += 1
+
+    repairs_synced = 0
+    if repairs_rows:
+        existing_repairs = {
+            (r["dong"], r["room"], r["repair_date"], r["title"], r["cost"])
+            for r in cur.execute("SELECT dong, room, repair_date, title, cost FROM repairs").fetchall()
+        }
+        for rr in repairs_rows:
+            key = (
+                str(rr.get("동") or rr.get("dong") or "").strip(),
+                str(rr.get("호수") or rr.get("room") or "").strip(),
+                str(rr.get("수리일") or rr.get("repair_date") or "").strip(),
+                str(rr.get("제목") or rr.get("title") or "").strip(),
+                parse_int_safe(rr.get("비용") or rr.get("cost") or 0),
+            )
+            if key[3] and key not in existing_repairs:
+                cur.execute(
+                    """
+                    INSERT INTO repairs (dong, room, repair_date, category, title, description, cost, photo_path, receipt_path, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        key[0],
+                        key[1],
+                        key[2],
+                        str(rr.get("분류") or rr.get("category") or "보수공사/수리").strip(),
+                        key[3],
+                        str(rr.get("상세내역") or rr.get("description") or "").strip(),
+                        key[4],
+                        str(rr.get("사진파일") or rr.get("photo_path") or "").strip(),
+                        str(rr.get("영수증파일") or rr.get("receipt_path") or "").strip(),
+                        str(rr.get("등록일시") or rr.get("created_at") or "").strip(),
+                    ),
+                )
+                existing_repairs.add(key)
+                repairs_synced += 1
+
+    schedules_synced = 0
+    if schedules_rows:
+        existing_scheds = {
+            (r["dong"], r["room"], r["event_date"], r["title"])
+            for r in cur.execute("SELECT dong, room, event_date, title FROM schedules").fetchall()
+        }
+        for sr in schedules_rows:
+            key = (
+                str(sr.get("동") or sr.get("dong") or "").strip(),
+                str(sr.get("호수") or sr.get("room") or "").strip(),
+                str(sr.get("일정일") or sr.get("event_date") or "").strip(),
+                str(sr.get("제목") or sr.get("title") or "").strip(),
+            )
+            if key[3] and key not in existing_scheds:
+                cur.execute(
+                    """
+                    INSERT INTO schedules (dong, room, title, event_date, description)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        key[0],
+                        key[1],
+                        key[3],
+                        key[2],
+                        str(sr.get("메모") or sr.get("description") or "").strip(),
+                    ),
+                )
+                existing_scheds.add(key)
+                schedules_synced += 1
+
+    conn.commit()
+    conn.close()
+    return {
+        "updated": updated,
+        "inserted": inserted,
+        "payments_synced": payments_synced,
+        "repairs_synced": repairs_synced,
+        "schedules_synced": schedules_synced,
+    }
