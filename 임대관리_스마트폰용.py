@@ -368,15 +368,17 @@ st.markdown(
             text-transform: uppercase;
             margin-bottom: 6px;
         }}
-        .app-hero-title {{
+        .app-hero-title,
+        [data-testid="stMarkdownContainer"] .app-hero-title,
+        [data-testid="stMarkdownContainer"] .app-hero h1 {{
             font-family: 'Noto Serif KR', 'Pretendard Variable', serif !important;
-            font-size: 1.78rem;
-            font-weight: 900;
-            letter-spacing: -0.02em;
+            font-size: 1.85rem !important;
+            font-weight: 900 !important;
+            letter-spacing: -0.02em !important;
             color: #ffffff !important;
-            line-height: 1.25;
-            margin: 0;
-            text-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+            line-height: 1.25 !important;
+            margin: 0 !important;
+            text-shadow: 0 2px 12px rgba(0, 0, 0, 0.35) !important;
         }}
         @media (max-width: 640px) {{
             .app-hero {{
@@ -420,62 +422,72 @@ st.markdown(
         }}
 
         /* ==============================================================
-           모던 고대비 하위 메뉴 (5개 탭: 뚜렷한 필 세그먼트 바)
+           모던 고대비 하위 메뉴 (5개 탭: WAI-ARIA + BaseWeb 이중 셀렉터)
            ============================================================== */
-        .stTabs [data-baseweb="tab-list"] {{
+        div[data-baseweb="tab-list"],
+        [role="tablist"] {{
             gap: 8px !important;
             flex-wrap: wrap !important;
             justify-content: center !important;
             background: #dfe6f0 !important;
-            padding: 7px !important;
+            padding: 8px !important;
             border-radius: 15px !important;
             border: 1.5px solid #cbd5e1 !important;
-            margin-bottom: 14px !important;
+            margin-bottom: 16px !important;
         }}
-        .stTabs [data-baseweb="tab"] {{
+        button[data-baseweb="tab"],
+        button[role="tab"] {{
             border-radius: 11px !important;
-            padding: 10px 18px !important;
+            padding: 11px 18px !important;
+            min-height: 44px !important;
+            height: auto !important;
             font-weight: 800 !important;
             font-size: 0.96rem !important;
             flex: 1 1 130px !important;
             justify-content: center !important;
-            color: #0f172a !important;
+            color: #0b1220 !important;
             background: #ffffff !important;
-            border: 1px solid #cbd5e1 !important;
-            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06) !important;
+            border: 1.5px solid #cbd5e1 !important;
+            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08) !important;
             transition: all 0.16s ease !important;
         }}
-        .stTabs [data-baseweb="tab"] p {{
-            color: #0f172a !important;
+        button[data-baseweb="tab"] p,
+        button[role="tab"] p,
+        button[role="tab"] div {{
+            color: #0b1220 !important;
             font-weight: 800 !important;
             font-size: 0.96rem !important;
         }}
-        .stTabs [data-baseweb="tab"]:hover {{
-            background: #f8fafc !important;
+        button[data-baseweb="tab"]:hover,
+        button[role="tab"]:hover {{
+            background: #f1f5f9 !important;
             border-color: #0f2347 !important;
-            transform: translateY(-1px);
         }}
-        .stTabs [data-baseweb="tab"][aria-selected="true"] {{
+        button[data-baseweb="tab"][aria-selected="true"],
+        button[role="tab"][aria-selected="true"] {{
             background: linear-gradient(135deg, #0f2347 0%, #1d3c74 100%) !important;
             color: #ffffff !important;
             border-color: #0f2347 !important;
-            box-shadow: 0 4px 12px rgba(15, 35, 71, 0.28) !important;
+            box-shadow: 0 4px 12px rgba(15, 35, 71, 0.3) !important;
         }}
-        .stTabs [data-baseweb="tab"][aria-selected="true"] p {{
+        button[data-baseweb="tab"][aria-selected="true"] p,
+        button[role="tab"][aria-selected="true"] p,
+        button[role="tab"][aria-selected="true"] div {{
             color: #ffffff !important;
             font-weight: 800 !important;
         }}
-        .stTabs [data-baseweb="tab-highlight"],
-        .stTabs [data-baseweb="tab-border"] {{
+        div[data-baseweb="tab-highlight"],
+        div[data-baseweb="tab-border"] {{
             display: none !important;
         }}
         @media (max-width: 640px) {{
-            .stTabs [data-baseweb="tab"] {{
+            button[data-baseweb="tab"],
+            button[role="tab"] {{
                 flex: 1 1 44% !important;
                 padding: 9px 10px !important;
                 font-size: 0.88rem !important;
             }}
-            .stTabs [data-baseweb="tab"] p {{
+            button[role="tab"] p {{
                 font-size: 0.88rem !important;
             }}
         }}
@@ -888,7 +900,7 @@ sync_badge_txt = (
 st.markdown(
     f'<div class="app-hero">'
     f'<div class="app-hero-eyebrow">HOEGI-DONG ASSET MANAGEMENT · 39 UNITS</div>'
-    f'<h1 class="app-hero-title">회기동 39가구 임대관리 시스템</h1>'
+    f'<div class="app-hero-title" style="color:#ffffff !important;">회기동 39가구 임대관리 시스템</div>'
     f'<div class="app-hero-meta">'
     f'<span class="hero-badge hero-badge-gold">📅 {sel_year}년 {sel_month}월 기준</span>'
     f'<span class="hero-badge">💰 총 보증금 {db.format_eok(metrics["total_deposit"])}</span>'
