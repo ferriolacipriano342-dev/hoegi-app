@@ -7,6 +7,7 @@ from typing import Any, Dict, List
 
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
@@ -17,17 +18,16 @@ import core_law as law_mod
 import core_sync as sync_mod
 
 # ==============================================================================
-# 0. 페이지 설정 및 DB 초기화 (기존 데이터 100% 보존 + 신규 컬럼 안전 마이그레이션)
+# 0. 페이지 설정 (데스크탑 와이드 자동 적응 · 모바일 사이드바 자동 접힘)
 # ==============================================================================
 st.set_page_config(
     page_title="회기동 39가구 임대관리 Pro",
     page_icon="🏢",
-    layout="centered",
-    initial_sidebar_state="collapsed",
+    layout="wide",
+    initial_sidebar_state="auto",
 )
 
 db.init_tables()
-
 today = datetime.date.today()
 
 # 세션 상태 초기화
@@ -80,11 +80,7 @@ def make_gcal_url(dong: str, room: str, title: str, date_str: str, desc: str) ->
         dates_param = ""
     rm_disp = room if room in ("공통", "전체") or room.endswith("호") else f"{room}호"
     g_title = f"[회기동 {dong} {rm_disp}] {title}"
-    params = {
-        "action": "TEMPLATE",
-        "text": g_title,
-        "details": desc or "",
-    }
+    params = {"action": "TEMPLATE", "text": g_title, "details": desc or ""}
     if dates_param:
         params["dates"] = dates_param
     return "https://calendar.google.com/calendar/render?" + urllib.parse.urlencode(params)
@@ -103,7 +99,37 @@ def make_tel_href(phone: str) -> str:
 
 
 # ==============================================================================
-# 1. 스마트폰 세로 화면 최적화 반응형 CSS (가로 스크롤 0% · 카드형 UI)
+# 1. 스마트폰 손가락 확대/축소(Pinch-to-Zoom) 강제 허용 스크립트
+# ==============================================================================
+components.html(
+    """
+    <script>
+    (function enablePinchZoom() {
+        var content = "width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=5.0, user-scalable=yes";
+        function applyMeta(doc) {
+            try {
+                if (!doc || !doc.head) return;
+                var meta = doc.querySelector('meta[name="viewport"]');
+                if (!meta) {
+                    meta = doc.createElement('meta');
+                    meta.name = 'viewport';
+                    doc.head.appendChild(meta);
+                }
+                meta.setAttribute('content', content);
+            } catch (e) {}
+        }
+        applyMeta(document);
+        try { if (window.parent && window.parent.document) applyMeta(window.parent.document); } catch (e) {}
+        try { if (window.top && window.top.document) applyMeta(window.top.document); } catch (e) {}
+    })();
+    </script>
+    """,
+    height=0,
+    width=0,
+)
+
+# ==============================================================================
+# 2. 데스크탑 와이드 · 스마트폰 간결화 · 핀치줌 허용 반응형 CSS
 # ==============================================================================
 FONT_SCALE_MAP = {"보통": 15, "크게": 16.5, "아주 크게": 18}
 BASE_FONT_PX = FONT_SCALE_MAP.get(st.session_state["font_mode"], 16.5)
@@ -111,31 +137,58 @@ BASE_FONT_PX = FONT_SCALE_MAP.get(st.session_state["font_mode"], 16.5)
 st.markdown(
     f"""
     <style>
+        /* 핀치 줌(손가락 확대/축소) 및 확대 후 상하좌우 이동 완벽 허용 */
         html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"], .main {{
-            overflow-x: hidden !important;
             background-color: #f4f7fb !important;
             color: #0f172a !important;
             font-size: {BASE_FONT_PX}px;
             color-scheme: light !important;
+            touch-action: pinch-zoom pan-x pan-y !important;
+            -webkit-text-size-adjust: 100%;
+            overflow-x: clip !important;
         }}
         .block-container {{
-            max-width: 920px !important;
-            padding-top: 3.4rem !important;
-            padding-bottom: 3rem !important;
-            padding-left: 0.75rem !important;
-            padding-right: 0.75rem !important;
-            overflow-x: hidden !important;
+            max-width: 1380px !important;
+            padding-top: 3.1rem !important;
+            padding-bottom: 2.5rem !important;
+            padding-left: 1.25rem !important;
+            padding-right: 1.25rem !important;
+            touch-action: pinch-zoom pan-x pan-y !important;
         }}
+        @media (max-width: 768px) {{
+            .block-container {{
+                padding-top: 2.9rem !important;
+                padding-left: 0.6rem !important;
+                padding-right: 0.6rem !important;
+            }}
+        }}
+
+        /* 상단 Streamlit 툴바 */
         header[data-testid="stHeader"] {{
-            background: rgba(244, 247, 251, 0.92) !important;
+            background: rgba(244, 247, 251, 0.94) !important;
             backdrop-filter: blur(8px);
             border-bottom: 1px solid #e2e8f0;
         }}
-        header[data-testid="stHeader"] * {{
-            color: #334155 !important;
+        header[data-testid="stHeader"] *,
+        [data-testid="collapsedControl"] * {{
+            color: #1e293b !important;
+            fill: #1e293b !important;
         }}
 
-        /* 다크모드 브라우저에서도 완벽한 라이트 가독성 강제 */
+        /* 사이드바 라이트 테마 강제 */
+        section[data-testid="stSidebar"] {{
+            background-color: #ffffff !important;
+            border-right: 1px solid #e2e8f0 !important;
+        }}
+        section[data-testid="stSidebar"] * {{
+            color: #0f172a !important;
+        }}
+        section[data-testid="stSidebar"] .stCaption p,
+        section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {{
+            color: #64748b !important;
+        }}
+
+        /* 다크모드 브라우저에서도 선명한 라이트 가독성 강제 */
         [data-testid="stMarkdownContainer"] p,
         [data-testid="stMarkdownContainer"] li,
         [data-testid="stMarkdownContainer"] strong,
@@ -157,7 +210,7 @@ st.markdown(
             font-weight: 700 !important;
         }}
 
-        /* 입력창 · 셀렉트박스 라이트 스타일 */
+        /* 입력창·셀렉트박스: 모바일 손가락 확대 및 타이핑 최적화 (최소 16px) */
         .stSelectbox [data-baseweb="select"] > div,
         .stSelectbox [data-baseweb="select"] > div > div,
         [data-baseweb="select"] > div,
@@ -165,11 +218,14 @@ st.markdown(
         [data-baseweb="textarea"] > div,
         .stTextInput input,
         .stNumberInput input,
-        .stTextArea textarea {{
+        .stTextArea textarea,
+        .stDateInput input {{
             background-color: #ffffff !important;
             color: #0f172a !important;
             border-color: #cbd5e1 !important;
             border-radius: 10px !important;
+            font-size: max(16px, 0.96rem) !important;
+            touch-action: pinch-zoom pan-x pan-y !important;
         }}
         .stSelectbox [data-baseweb="select"] span,
         .stSelectbox [data-baseweb="select"] div,
@@ -183,12 +239,13 @@ st.markdown(
             color: #94a3b8 !important;
         }}
 
-        /* 버튼 스타일 (tooltip 래퍼 포함 모든 버튼에 일관 적용) */
+        /* 버튼 스타일 (라이트 카드형 · 높은 대비) */
         .stButton button, .stDownloadButton button {{
             min-height: 42px !important;
             border-radius: 10px !important;
             font-weight: 700 !important;
             transition: all 0.15s ease !important;
+            touch-action: pinch-zoom pan-x pan-y !important;
         }}
         .stButton button[data-testid="stBaseButton-secondary"],
         .stButton button[kind="secondary"],
@@ -200,9 +257,7 @@ st.markdown(
             box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05) !important;
         }}
         .stButton button[data-testid="stBaseButton-secondary"]:hover,
-        .stButton button[kind="secondary"]:hover,
-        .stDownloadButton button[data-testid="stBaseButton-secondary"]:hover,
-        .stDownloadButton button[kind="secondary"]:hover {{
+        .stDownloadButton button[data-testid="stBaseButton-secondary"]:hover {{
             background-color: #eff6ff !important;
             border-color: #93c5fd !important;
             color: #1d4ed8 !important;
@@ -229,6 +284,15 @@ st.markdown(
             color: #1e293b !important;
         }}
 
+        /* 툴팁 가독성 보정 */
+        [data-testid="stTooltipContent"] {{
+            background-color: #1e293b !important;
+            color: #ffffff !important;
+        }}
+        [data-testid="stTooltipContent"] * {{
+            color: #ffffff !important;
+        }}
+
         /* Expander 라이트 스타일 */
         [data-testid="stExpander"] {{
             background-color: #ffffff !important;
@@ -242,7 +306,7 @@ st.markdown(
             font-weight: 700 !important;
         }}
 
-        /* 알림창(st.warning / st.info / st.success / st.error) 다크모드 가독성 완벽 수정 */
+        /* 알림창 라이트 가독성 */
         [data-testid="stAlert"] {{
             border-radius: 12px !important;
             border: 1px solid #cbd5e1 !important;
@@ -259,15 +323,54 @@ st.markdown(
             font-weight: 600 !important;
         }}
 
-        /* 원래 화면 복원: 동별 요약 및 전체 합계(A동·B동·합계) 카드 */
+        /* 초간결 상단 슬림 배너 */
+        .app-hero {{
+            background: linear-gradient(135deg, #0f172a 0%, #1d4ed8 100%);
+            color: #ffffff;
+            border-radius: 14px;
+            padding: 11px 15px;
+            margin-bottom: 10px;
+            box-shadow: 0 4px 14px rgba(29, 78, 216, 0.16);
+        }}
+        .app-hero-top {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }}
+        .app-hero-title {{
+            font-size: 1.08rem;
+            font-weight: 800;
+            letter-spacing: -0.02em;
+            color: #ffffff !important;
+            line-height: 1.25;
+        }}
+        .app-hero-sub {{
+            font-size: 0.78rem;
+            color: rgba(255,255,255,0.88) !important;
+            margin-top: 3px;
+        }}
+        .sync-chip {{
+            display: inline-block;
+            padding: 2px 9px;
+            border-radius: 999px;
+            font-size: 0.72rem;
+            font-weight: 700;
+            background: rgba(255,255,255,0.2);
+            color: #ffffff !important;
+            border: 1px solid rgba(255,255,255,0.3);
+            white-space: nowrap;
+        }}
+
+        /* 동별 요약 및 전체 합계(A동·B동·합계) 컴팩트 카드 */
         .subtotal-card {{
             background: #ffffff;
             border: 1px solid #cbd5e1;
             border-radius: 14px;
-            padding: 12px 12px 10px 12px;
-            margin: 8px 0 14px 0;
-            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
-            overflow: hidden;
+            padding: 11px 12px 9px 12px;
+            margin: 6px 0 10px 0;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
         }}
         .subtotal-header {{
             display: flex;
@@ -275,20 +378,20 @@ st.markdown(
             align-items: center;
             flex-wrap: wrap;
             gap: 6px;
-            font-size: 0.94rem;
+            font-size: 0.9rem;
             font-weight: 800;
             color: #0f172a;
-            margin-bottom: 10px;
-            padding-bottom: 7px;
+            margin-bottom: 8px;
+            padding-bottom: 6px;
             border-bottom: 1px solid #e2e8f0;
         }}
         .fin-strip {{
             display: grid;
             grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 8px;
-            margin-bottom: 10px;
+            gap: 6px;
+            margin-bottom: 8px;
         }}
-        @media (min-width: 680px) {{
+        @media (min-width: 720px) {{
             .fin-strip {{
                 grid-template-columns: repeat(4, minmax(0, 1fr));
             }}
@@ -297,51 +400,54 @@ st.markdown(
             background: #f8fafc;
             border: 1px solid #e2e8f0;
             border-left: 4px solid var(--fin-color, #1d4ed8);
-            border-radius: 10px;
-            padding: 8px 10px;
+            border-radius: 9px;
+            padding: 6px 9px;
             min-width: 0;
         }}
         .fin-k {{
-            font-size: 0.72rem;
+            font-size: 0.7rem;
             font-weight: 700;
             color: #64748b;
         }}
         .fin-v {{
-            font-size: 1.05rem;
+            font-size: 0.98rem;
             font-weight: 900;
             color: #0f172a;
-            margin-top: 2px;
+            margin-top: 1px;
             line-height: 1.2;
         }}
         .fin-sub {{
-            font-size: 0.7rem;
+            font-size: 0.68rem;
             color: #64748b;
-            margin-top: 2px;
-            word-break: break-all;
+            margin-top: 1px;
         }}
         .subtotal-table {{
             width: 100%;
             border-collapse: collapse;
             table-layout: fixed;
-            font-size: 0.76rem;
+            font-size: 0.75rem;
             color: #0f172a;
+        }}
+        @media (min-width: 900px) {{
+            .subtotal-table {{
+                font-size: 0.85rem;
+            }}
         }}
         .subtotal-table th {{
             background: #f1f5f9;
             color: #334155;
             font-weight: 800;
-            padding: 6px 3px;
+            padding: 5px 2px;
             text-align: center;
             border-bottom: 2px solid #cbd5e1;
-            line-height: 1.25;
-            word-break: keep-all;
+            line-height: 1.2;
         }}
         .subtotal-table td {{
-            padding: 7px 3px;
+            padding: 6px 2px;
             text-align: center;
             border-bottom: 1px solid #e2e8f0;
             vertical-align: middle;
-            line-height: 1.3;
+            line-height: 1.25;
             word-break: break-word;
         }}
         .subtotal-table tr.tot-row td {{
@@ -352,58 +458,17 @@ st.markdown(
         }}
         .sub-cap {{
             display: block;
-            font-size: 0.67rem;
+            font-size: 0.65rem;
             color: #64748b;
             font-weight: 600;
-            margin-top: 1px;
         }}
 
-        /* 상단 앱 배너 */
-        .app-hero {{
-            background: linear-gradient(135deg, #0f172a 0%, #1d4ed8 100%);
-            color: #ffffff;
-            border-radius: 16px;
-            padding: 14px 16px;
-            margin-bottom: 12px;
-            box-shadow: 0 6px 18px rgba(29, 78, 216, 0.18);
-        }}
-        .app-hero-top {{
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 8px;
-            flex-wrap: wrap;
-        }}
-        .app-hero-title {{
-            font-size: 1.2rem;
-            font-weight: 800;
-            letter-spacing: -0.02em;
-            margin: 0;
-            line-height: 1.3;
-        }}
-        .app-hero-sub {{
-            font-size: 0.82rem;
-            color: rgba(255,255,255,0.85);
-            margin-top: 4px;
-        }}
-        .sync-chip {{
-            display: inline-block;
-            padding: 3px 10px;
-            border-radius: 999px;
-            font-size: 0.75rem;
-            font-weight: 700;
-            background: rgba(255,255,255,0.18);
-            color: #ffffff;
-            border: 1px solid rgba(255,255,255,0.28);
-            white-space: nowrap;
-        }}
-
-        /* 핵심 요약 카드 4개: 모바일 2x2 그리드, PC 4x1 그리드 */
+        /* 핵심 관리 요약 카드 4개: 모바일 2x2, 데스크탑 4x1 */
         .kpi-grid {{
             display: grid;
             grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 10px;
-            margin: 10px 0 12px 0;
+            gap: 8px;
+            margin: 6px 0 10px 0;
         }}
         @media (min-width: 720px) {{
             .kpi-grid {{
@@ -412,10 +477,10 @@ st.markdown(
         }}
         .kpi-card {{
             background: #ffffff;
-            border-radius: 14px;
-            padding: 12px 13px;
+            border-radius: 12px;
+            padding: 10px 11px;
             border: 1px solid #e2e8f0;
-            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
             position: relative;
             overflow: hidden;
             min-width: 0;
@@ -428,27 +493,22 @@ st.markdown(
             background: var(--accent, #2563eb);
         }}
         .kpi-label {{
-            font-size: 0.8rem;
+            font-size: 0.76rem;
             font-weight: 700;
             color: #475569;
-            margin-bottom: 4px;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
+            margin-bottom: 2px;
         }}
         .kpi-value {{
-            font-size: 1.38rem;
+            font-size: 1.24rem;
             font-weight: 900;
             color: #0f172a;
             line-height: 1.2;
-            letter-spacing: -0.02em;
         }}
         .kpi-sub {{
-            font-size: 0.74rem;
+            font-size: 0.71rem;
             color: #64748b;
-            margin-top: 4px;
-            line-height: 1.35;
-            word-break: keep-all;
+            margin-top: 2px;
+            line-height: 1.3;
         }}
 
         /* 호실 카드 */
@@ -456,21 +516,21 @@ st.markdown(
             background: #ffffff;
             border: 1px solid #e2e8f0;
             border-left: 5px solid var(--card-accent, #2563eb);
-            border-radius: 14px;
-            padding: 13px 14px;
+            border-radius: 13px;
+            padding: 12px 13px;
             margin-bottom: 6px;
-            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+            box-shadow: 0 2px 5px rgba(15, 23, 42, 0.04);
         }}
         .unit-head {{
             display: flex;
             justify-content: space-between;
             align-items: flex-start;
-            gap: 8px;
+            gap: 6px;
             flex-wrap: wrap;
-            margin-bottom: 8px;
+            margin-bottom: 7px;
         }}
         .unit-title {{
-            font-size: 1.06rem;
+            font-size: 1.02rem;
             font-weight: 800;
             color: #0f172a;
             line-height: 1.3;
@@ -483,16 +543,16 @@ st.markdown(
         .pill-row {{
             display: flex;
             flex-wrap: wrap;
-            gap: 5px;
+            gap: 4px;
         }}
         .pill {{
             display: inline-flex;
             align-items: center;
-            padding: 2px 8px;
+            padding: 2px 7px;
             border-radius: 999px;
-            font-size: 0.74rem;
+            font-size: 0.72rem;
             font-weight: 700;
-            line-height: 1.4;
+            line-height: 1.35;
             white-space: nowrap;
         }}
         .pill-paid {{ background: #dcfce7; color: #166534; }}
@@ -507,11 +567,11 @@ st.markdown(
         .unit-meta-grid {{
             display: grid;
             grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 6px 10px;
+            gap: 5px 8px;
             background: #f8fafc;
-            border-radius: 10px;
-            padding: 9px 10px;
-            font-size: 0.84rem;
+            border-radius: 9px;
+            padding: 8px 9px;
+            font-size: 0.82rem;
             color: #1e293b;
         }}
         .unit-meta-item {{
@@ -519,7 +579,7 @@ st.markdown(
             word-break: keep-all;
         }}
         .unit-meta-k {{
-            font-size: 0.73rem;
+            font-size: 0.7rem;
             color: #64748b;
             display: block;
         }}
@@ -528,12 +588,12 @@ st.markdown(
             color: #0f172a;
         }}
         .unit-note {{
-            margin-top: 7px;
-            padding: 7px 10px;
+            margin-top: 6px;
+            padding: 6px 9px;
             background: #fffbeb;
             border: 1px solid #fde68a;
             border-radius: 8px;
-            font-size: 0.8rem;
+            font-size: 0.78rem;
             color: #78350f;
             word-break: break-word;
         }}
@@ -541,15 +601,15 @@ st.markdown(
             display: flex;
             flex-wrap: wrap;
             gap: 6px;
-            margin-top: 8px;
+            margin-top: 7px;
         }}
         .qlink {{
             display: inline-flex;
             align-items: center;
             gap: 4px;
-            padding: 6px 11px;
-            border-radius: 9px;
-            font-size: 0.8rem;
+            padding: 5px 10px;
+            border-radius: 8px;
+            font-size: 0.78rem;
             font-weight: 700;
             text-decoration: none !important;
             border: 1px solid #cbd5e1;
@@ -559,20 +619,20 @@ st.markdown(
         .qlink-call {{ background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8 !important; }}
         .qlink-sms {{ background: #f0fdf4; border-color: #bbf7d0; color: #15803d !important; }}
 
-        /* 탭 모바일 줄바꿈 및 고대비 가독성 */
+        /* 탭 바 */
         .stTabs [data-baseweb="tab-list"] {{
-            gap: 4px;
+            gap: 3px;
             flex-wrap: wrap !important;
             background: #ffffff !important;
-            padding: 5px;
-            border-radius: 12px;
+            padding: 4px;
+            border-radius: 11px;
             border: 1px solid #cbd5e1;
         }}
         .stTabs [data-baseweb="tab"] {{
-            border-radius: 9px !important;
-            padding: 7px 11px !important;
+            border-radius: 8px !important;
+            padding: 6px 10px !important;
             font-weight: 700 !important;
-            font-size: 0.86rem !important;
+            font-size: 0.84rem !important;
             flex-grow: 1;
             justify-content: center;
             color: #475569 !important;
@@ -598,7 +658,7 @@ st.markdown(
             background: #ffffff;
             border: 1px solid #e2e8f0;
             border-radius: 12px;
-            padding: 14px;
+            padding: 13px;
             font-size: 0.9rem;
             line-height: 1.65;
             overflow-wrap: break-word;
@@ -609,82 +669,83 @@ st.markdown(
 )
 
 # ==============================================================================
-# 2. 데이터 로드 및 상단 헤더
+# 3. 사이드바 메뉴 (기준 연/월 · 구글 시트 저장/불러오기 · 글씨 크기 · CSV 백업)
 # ==============================================================================
 sel_year = int(st.session_state["sel_year"])
 sel_month = int(st.session_state["sel_month"])
-units = db.get_contracts_with_status(sel_year, sel_month)
-metrics = db.compute_dashboard_metrics(units)
 active_script_url = get_active_apps_script_url()
 last_sync_at = db.get_setting("last_sync_at", "")
 last_sync_dir = db.get_setting("last_sync_dir", "")
 
-sync_badge_txt = (
-    f"☁️ 구글 시트 연동됨 · {last_sync_at[5:16]}" if (active_script_url and last_sync_at)
-    else ("☁️ 구글 시트 URL 연결됨" if active_script_url else "💾 내장 DB 사용중 (시트 미연결)")
-)
+with st.sidebar:
+    st.markdown("### 🏢 회기동 관리 메뉴")
+    st.caption("스마트폰에서는 좌측 상단 `>` 버튼으로 열고 닫을 수 있습니다.")
 
-st.markdown(
-    f'<div class="app-hero">'
-    f'<div class="app-hero-top">'
-    f'<div class="app-hero-title">🏢 회기동 39가구 임대관리 Pro</div>'
-    f'<span class="sync-chip">{html_lib.escape(sync_badge_txt)}</span>'
-    f'</div>'
-    f'<div class="app-hero-sub">'
-    f'{sel_year}년 {sel_month}월 기준 · 총 보증금 {db.format_eok(metrics["total_deposit"])} · '
-    f'완납 {metrics["paid_count"]}호 ({db.format_manwon(metrics["paid_total"])}) / 대상 {db.format_manwon(metrics["expected_total"])}'
-    f'</div>'
-    f'</div>',
-    unsafe_allow_html=True,
-)
+    st.markdown("#### 📅 기준 연 · 월")
+    sb_y, sb_m = st.columns(2)
+    with sb_y:
+        year_opts = [2024, 2025, 2026, 2027, 2028]
+        if sel_year not in year_opts:
+            year_opts.append(sel_year)
+            year_opts.sort()
+        new_year = st.selectbox("연도", year_opts, index=year_opts.index(sel_year), label_visibility="collapsed")
+        if new_year != sel_year:
+            st.session_state["sel_year"] = int(new_year)
+            st.rerun()
+    with sb_m:
+        month_opts = list(range(1, 13))
+        new_month = st.selectbox(
+            "월",
+            month_opts,
+            index=month_opts.index(sel_month),
+            format_func=lambda m: f"{m}월",
+            label_visibility="collapsed",
+        )
+        if new_month != sel_month:
+            st.session_state["sel_month"] = int(new_month)
+            st.rerun()
 
-# 기준 연/월 + 빠른 구글 시트 동기화 바
-top_c1, top_c2, top_c3, top_c4 = st.columns([1, 1, 1.15, 1.15])
-with top_c1:
-    year_opts = [2024, 2025, 2026, 2027, 2028]
-    if sel_year not in year_opts:
-        year_opts.append(sel_year)
-        year_opts.sort()
-    new_year = st.selectbox("연도", year_opts, index=year_opts.index(sel_year), label_visibility="collapsed")
-    if new_year != sel_year:
-        st.session_state["sel_year"] = int(new_year)
-        st.rerun()
-with top_c2:
-    month_opts = list(range(1, 13))
-    new_month = st.selectbox(
-        "월",
-        month_opts,
-        index=month_opts.index(sel_month),
-        format_func=lambda m: f"{m}월",
-        label_visibility="collapsed",
-    )
-    if new_month != sel_month:
-        st.session_state["sel_month"] = int(new_month)
-        st.rerun()
-with top_c3:
-    if st.button("⬆️ 시트 저장", use_container_width=True, help="현재 데이터를 내 구글 시트에 백업 저장합니다"):
+    mv_l, mv_r = st.columns(2)
+    with mv_l:
+        if st.button("◀ 이전 달", use_container_width=True):
+            ny, nm = (sel_year - 1, 12) if sel_month == 1 else (sel_year, sel_month - 1)
+            st.session_state["sel_year"] = ny
+            st.session_state["sel_month"] = nm
+            st.rerun()
+    with mv_r:
+        if st.button("다음 달 ▶", use_container_width=True):
+            ny, nm = (sel_year + 1, 1) if sel_month == 12 else (sel_year, sel_month + 1)
+            st.session_state["sel_year"] = ny
+            st.session_state["sel_month"] = nm
+            st.rerun()
+
+    st.divider()
+
+    st.markdown("#### ☁️ 구글 시트 동기화")
+    if active_script_url and last_sync_at:
+        st.caption(f"최근: {last_sync_at[5:16]} ({last_sync_dir})")
+    elif active_script_url:
+        st.caption("연결 상태: 구글 시트 URL 연결됨")
+    else:
+        st.caption("연결 상태: 내장 DB 사용중")
+
+    if st.button("⬆️ 구글 시트로 저장", type="primary", use_container_width=True, key="sb_push"):
         if not active_script_url:
-            st.warning(
-                "아직 구글 시트가 연결되지 않아 현재는 앱 내장 DB(로컬)로 저장되고 있습니다. "
-                "구글 시트 연동을 쓰시려면 아래 [⚙️ 설정/연동 안내] 탭에서 3단계 안내대로 웹앱 URL을 1회만 등록해 주세요."
-            )
+            st.warning("먼저 [⚙️ 설정/연동 안내] 탭에서 웹앱 URL을 연결해 주세요.")
         else:
-            with st.spinner("구글 시트로 저장 중..."):
+            with st.spinner("구글 시트 저장 중..."):
                 ok, msg = sync_mod.push_to_google_sheet(active_script_url, sel_year, sel_month)
             if ok:
                 st.success(msg)
                 st.rerun()
             else:
                 st.error(msg)
-with top_c4:
-    if st.button("⬇️ 시트 불러오기", use_container_width=True, help="내 구글 시트에서 최신 데이터를 불러옵니다"):
+
+    if st.button("⬇️ 구글 시트에서 불러오기", use_container_width=True, key="sb_pull"):
         if not active_script_url:
-            st.warning(
-                "아직 구글 시트가 연결되지 않아 불러올 시트 주소가 없습니다. "
-                "아래 [⚙️ 설정/연동 안내] 탭에서 Google Apps Script 웹앱 URL을 1회 등록하시면 시트 저장·불러오기가 바로 작동합니다."
-            )
+            st.warning("먼저 [⚙️ 설정/연동 안내] 탭에서 웹앱 URL을 연결해 주세요.")
         else:
-            with st.spinner("구글 시트에서 불러오는 중..."):
+            with st.spinner("구글 시트 불러오는 중..."):
                 ok, msg = sync_mod.pull_from_google_sheet(active_script_url, sel_year, sel_month)
             if ok:
                 st.success(msg)
@@ -692,18 +753,236 @@ with top_c4:
             else:
                 st.error(msg)
 
+    st.divider()
+
+    st.markdown("#### 🔍 화면 글씨 크기")
+    f_opts = ["보통", "크게", "아주 크게"]
+    cur_f = st.session_state["font_mode"] if st.session_state["font_mode"] in f_opts else "크게"
+    new_f = st.radio("글씨 크기", f_opts, index=f_opts.index(cur_f), horizontal=True, label_visibility="collapsed")
+    if new_f != st.session_state["font_mode"]:
+        st.session_state["font_mode"] = new_f
+        db.set_setting("font_scale", new_f)
+        st.rerun()
+    st.caption("💡 스마트폰에서는 두 손가락으로 화면을 자유롭게 확대·축소할 수 있습니다.")
+
+# 데이터 로드 (사이드바 연/월 반영)
+sel_year = int(st.session_state["sel_year"])
+sel_month = int(st.session_state["sel_month"])
+units = db.get_contracts_with_status(sel_year, sel_month)
+metrics = db.compute_dashboard_metrics(units)
+
+with st.sidebar:
+    st.divider()
+    csv_bytes_sb = sync_mod.export_units_to_csv_bytes(units, sel_year, sel_month)
+    st.download_button(
+        "📥 전체 39가구 CSV 백업",
+        data=csv_bytes_sb,
+        file_name=f"회기동_임대관리_{sel_year}{sel_month:02d}_{today.strftime('%Y%m%d')}.csv",
+        mime="text/csv",
+        use_container_width=True,
+    )
+
 # ==============================================================================
-# 3. 메인 5개 탭 (기존 핵심 기능 100% 보존 + 설정/연동 안내 탭 신설)
+# 4. 간결한 메인 상단 헤더 (연/월·시트 버튼은 사이드바로 이동해 모바일 초간결화)
 # ==============================================================================
-tab_main, tab_repairs, tab_cal, tab_law, tab_settings = st.tabs(
-    ["🏠 호실·수납", "🔧 수리·보수", "📅 일정·캘린더", "⚖️ 법령·판례", "⚙️ 설정/연동 안내"]
+sync_badge_txt = (
+    f"☁️ 시트 연동 · {last_sync_at[5:16]}" if (active_script_url and last_sync_at)
+    else ("☁️ 시트 연결됨" if active_script_url else "💾 내장 DB")
 )
 
+st.markdown(
+    f'<div class="app-hero">'
+    f'<div class="app-hero-top">'
+    f'<div class="app-hero-title">🏢 회기동 39가구 임대관리 · {sel_year}년 {sel_month}월</div>'
+    f'<span class="sync-chip">{html_lib.escape(sync_badge_txt)}</span>'
+    f'</div>'
+    f'<div class="app-hero-sub">'
+    f'총 보증금 {db.format_eok(metrics["total_deposit"])} · '
+    f'완납 {metrics["paid_count"]}/{metrics["occupied_count"]}호 ({db.format_manwon(metrics["paid_total"])} / {db.format_manwon(metrics["expected_total"])}) · '
+    f'좌측 상단(>) 메뉴에서 월변경·시트저장'
+    f'</div>'
+    f'</div>',
+    unsafe_allow_html=True,
+)
+
+# ==============================================================================
+# 5. 메인 5개 탭
+# ==============================================================================
+tab_main, tab_repairs, tab_cal, tab_law, tab_settings = st.tabs(
+    ["🏠 호실·수납", "🔧 수리·보수", "📅 일정·캘린더", "⚖️ 법령·판례", "⚙️ 설정/연동"]
+)
+
+
+def render_unit_card(u: Dict[str, Any]) -> None:
+    cid = u["id"]
+    if u["is_vacant"]:
+        card_accent = "#94a3b8"
+        pay_pill = '<span class="pill pill-vacant">공실</span>'
+    elif u["is_paid"]:
+        card_accent = "#16a34a"
+        pdate_txt = f" ({u['payment_date'][5:]})" if u["payment_date"] else ""
+        pay_pill = f'<span class="pill pill-paid">✅ 완납{html_lib.escape(pdate_txt)}</span>'
+    else:
+        card_accent = "#dc2626"
+        pay_pill = '<span class="pill pill-unpaid">🔴 당월 미납</span>'
+
+    if u["expiry_state"] in ("expired", "soon") and not u["is_vacant"]:
+        exp_pill = f'<span class="pill pill-exp-red">⏰ {html_lib.escape(u["expiry_badge"])}</span>'
+    else:
+        exp_pill = f'<span class="pill pill-exp-ok">📅 {html_lib.escape(u["expiry_badge"])}</span>'
+
+    if u["report_status"] == "완료":
+        rep_pill = '<span class="pill pill-rep-done">신고완료</span>'
+    elif u["report_status"] == "대상아님":
+        rep_pill = '<span class="pill pill-rep-na">신고제외</span>'
+    else:
+        rep_pill = '<span class="pill pill-rep-miss">신고미완료</span>'
+
+    period_str = f"{u['start_date'] or '미입력'} ~ {u['expiry_date'] or '미입력'}"
+    rent_str = (
+        f"월 {db.format_manwon(u['rent'])} + 관 {db.format_manwon(u['maintenance_fee'])}"
+        if u["rent"] > 0
+        else f"전세 + 관 {db.format_manwon(u['maintenance_fee'])}"
+    )
+    note_html = ""
+    note_parts = []
+    if u["note"]:
+        note_parts.append(f"📝 {u['note']}")
+    if u["repair_count"] > 0:
+        note_parts.append(f"🔧 수리 {u['repair_count']}건 ({u['repair_summary']})")
+    if note_parts:
+        note_html = f'<div class="unit-note">{html_lib.escape(" | ".join(note_parts))}</div>'
+
+    links_html = ""
+    if u["phone"]:
+        tel_href = make_tel_href(u["phone"])
+        sms_body = (
+            f"[회기동 관리안내] {u['room_label']} {u['tenant_name']}님, "
+            f"{sel_year}년 {sel_month}월 임대료/관리비 합계 {db.format_won(u['total_bill'])} "
+            f"납부 확인 부탁드립니다. 감사합니다."
+        )
+        sms_href = make_sms_href(u["phone"], sms_body)
+        links_html = (
+            f'<div class="quick-link-row">'
+            f'<a class="qlink qlink-call" href="{tel_href}">📞 {html_lib.escape(u["phone"])}</a>'
+            f'<a class="qlink qlink-sms" href="{sms_href}">💬 납부안내 문자</a>'
+            f"</div>"
+        )
+
+    card_html = (
+        f'<div class="unit-card" style="--card-accent:{card_accent};">'
+        f'<div class="unit-head">'
+        f'<div class="unit-title">{html_lib.escape(u["room_label"])}'
+        f'<span class="unit-tenant">{html_lib.escape(u["tenant_name"])}</span></div>'
+        f'<div class="pill-row">{pay_pill}{exp_pill}{rep_pill}</div>'
+        f'</div>'
+        f'<div class="unit-meta-grid">'
+        f'<div class="unit-meta-item"><span class="unit-meta-k">보증금</span>'
+        f'<span class="unit-meta-v">{db.format_manwon(u["deposit"])}</span></div>'
+        f'<div class="unit-meta-item"><span class="unit-meta-k">월 합계 ({db.format_won(u["total_bill"])})</span>'
+        f'<span class="unit-meta-v">{html_lib.escape(rent_str)}</span></div>'
+        f'<div class="unit-meta-item" style="grid-column: span 2;">'
+        f'<span class="unit-meta-k">계약기간 (시작일 ~ 만기일)</span>'
+        f'<span class="unit-meta-v">{html_lib.escape(period_str)}</span></div>'
+        f'</div>'
+        f'{note_html}'
+        f'{links_html}'
+        f'</div>'
+    )
+    st.markdown(card_html, unsafe_allow_html=True)
+
+    act_c1, act_c2 = st.columns(2)
+    with act_c1:
+        if not u["is_vacant"]:
+            if u["is_paid"]:
+                if st.button("↩️ 미납으로", key=f"unpay_{cid}_{sel_year}_{sel_month}", use_container_width=True):
+                    db.set_payment_status(cid, sel_year, sel_month, False)
+                    st.rerun()
+            else:
+                if st.button("✅ 완납 처리", key=f"pay_{cid}_{sel_year}_{sel_month}", type="primary", use_container_width=True):
+                    db.set_payment_status(cid, sel_year, sel_month, True)
+                    st.rerun()
+        else:
+            st.button("공실 상태", key=f"vac_{cid}", disabled=True, use_container_width=True)
+
+    with act_c2:
+        if not u["is_vacant"] and u["report_status"] != "완료":
+            if st.button("📋 신고 완료", key=f"rep_done_{cid}", use_container_width=True):
+                db.upsert_contract({**u, "report_status": "완료"}, contract_id=cid)
+                st.rerun()
+        elif not u["is_vacant"]:
+            if st.button("📋 신고 미완료", key=f"rep_undo_{cid}", use_container_width=True):
+                db.upsert_contract({**u, "report_status": "미완료"}, contract_id=cid)
+                st.rerun()
+        else:
+            st.button("신고 해당없음", key=f"rep_vac_{cid}", disabled=True, use_container_width=True)
+
+    with st.expander(f"✏️ {u['room_label']} 상세 수정"):
+        with st.form(f"edit_contract_{cid}"):
+            ec1, ec2 = st.columns(2)
+            with ec1:
+                e_dong = st.text_input("동", value=u["dong"])
+                e_tenant = st.text_input("임차인명", value=u["tenant_name"])
+                e_occ = st.selectbox("입주상태", ["입주", "공실"], index=0 if u["occupancy_status"] == "입주" else 1)
+                e_dep = st.number_input("보증금 (원)", min_value=0, step=1000000, value=int(u["deposit"]))
+                e_start = st.text_input("계약시작일", value=u["start_date"], placeholder="YYYY-MM-DD")
+            with ec2:
+                e_room = st.text_input("호수", value=u["room"])
+                e_phone = st.text_input("연락처", value=u["phone"], placeholder="010-0000-0000")
+                e_rep_opts = ["미완료", "완료", "대상아님"]
+                e_rep = st.selectbox(
+                    "임대차신고여부",
+                    e_rep_opts,
+                    index=e_rep_opts.index(u["report_status"]) if u["report_status"] in e_rep_opts else 0,
+                )
+                e_rent = st.number_input("월세 (원)", min_value=0, step=10000, value=int(u["rent"]))
+                e_exp = st.text_input("계약만기일", value=u["expiry_date"], placeholder="YYYY-MM-DD")
+
+            e_mfee = st.number_input("관리비 (원)", min_value=0, step=10000, value=int(u["maintenance_fee"]))
+            e_note = st.text_area("비고 (민원·수선이력·특약)", value=u["note"], height=75)
+
+            if st.form_submit_button("💾 변경사항 저장", type="primary", use_container_width=True):
+                db.upsert_contract(
+                    {
+                        "dong": e_dong,
+                        "room": e_room,
+                        "tenant_name": e_tenant,
+                        "phone": e_phone,
+                        "deposit": int(e_dep),
+                        "rent": int(e_rent),
+                        "maintenance_fee": int(e_mfee),
+                        "start_date": e_start.strip(),
+                        "expiry_date": e_exp.strip(),
+                        "report_status": e_rep,
+                        "occupancy_status": e_occ,
+                        "note": e_note.strip(),
+                    },
+                    contract_id=cid,
+                )
+                st.success(f"{e_dong} {e_room}호 저장 완료!")
+                st.rerun()
+
+        if st.button(f"🗑️ {u['room_label']} 삭제", key=f"del_c_{cid}"):
+            st.session_state[f"confirm_del_{cid}"] = True
+        if st.session_state.get(f"confirm_del_{cid}"):
+            st.warning(f"정말 `{u['room_label']} ({u['tenant_name']})` 데이터를 삭제할까요?")
+            dc1, dc2 = st.columns(2)
+            with dc1:
+                if st.button("예, 삭제", key=f"yes_del_{cid}", type="primary", use_container_width=True):
+                    db.delete_contract(cid)
+                    st.session_state.pop(f"confirm_del_{cid}", None)
+                    st.rerun()
+            with dc2:
+                if st.button("취소", key=f"no_del_{cid}", use_container_width=True):
+                    st.session_state.pop(f"confirm_del_{cid}", None)
+                    st.rerun()
+
+
 # ------------------------------------------------------------------------------
-# TAB 1: 핵심 요약 대시보드 4종 + 즉시 필터 + 호실 카드형 관리
+# TAB 1: 호실·수납 (동별 합계 + 핵심 4카드 + 간결 1줄 필터 + 반응형 2열/1열 호실 카드)
 # ------------------------------------------------------------------------------
 with tab_main:
-    # 1) 원래 화면 핵심 복원: 전체 보증금 · 임대료 · 관리비 · A동/B동 동별 요약 및 전체 합계 표
+    # 1) 원래 화면 복원: A동·B동·전체 보증금/월세/관리비/수납 합계
     dong_rows = db.compute_dong_subtotals(units)
     tr_html_parts = []
     for dr in dong_rows:
@@ -712,7 +991,7 @@ with tab_main:
         unp_color = "#dc2626" if dr["total_unpaid"] > 0 else "#334155"
         tr_html_parts.append(
             f"<tr{row_cls}>"
-            f"<td><b>{html_lib.escape(dr['label'])}</b><span class='sub-cap'>({dr['total_count']}세대)</span></td>"
+            f"<td><b>{html_lib.escape(dr['label'])}</b><span class='sub-cap'>({dr['total_count']}호)</span></td>"
             f"<td><b style='color:{dep_color};'>{db.format_eok(dr['deposit'])}</b><span class='sub-cap'>{db.format_won(dr['deposit'])}</span></td>"
             f"<td><b>{db.format_man_short(dr['total_target'])}</b><span class='sub-cap'>월{db.format_man_short(dr['rent'])}/관{db.format_man_short(dr['maint'])}</span></td>"
             f"<td style='color:#15803d; font-weight:800;'>{db.format_man_short(dr['total_collected'])}</td>"
@@ -724,27 +1003,27 @@ with tab_main:
     subtotal_html = (
         '<div class="subtotal-card">'
         f'<div class="subtotal-header">'
-        f'<span>📊 동별 요약 및 전체 합계 (A동 · B동 · 전체)</span>'
-        f'<span style="font-size:0.78rem; color:#1d4ed8;">{sel_year}년 {sel_month}월 기준</span>'
+        f'<span>📊 동별 요약 · 전체 합계 (A동 · B동 · 합계)</span>'
+        f'<span style="font-size:0.76rem; color:#1d4ed8;">{sel_year}년 {sel_month}월</span>'
         f'</div>'
         '<div class="fin-strip">'
         f'<div class="fin-box" style="--fin-color:#1d4ed8;">'
-        f'<div class="fin-k">💰 총 보증금 합계</div>'
+        f'<div class="fin-k">💰 총 보증금</div>'
         f'<div class="fin-v" style="color:#1d4ed8;">{db.format_eok(metrics["total_deposit"])}</div>'
         f'<div class="fin-sub">{db.format_won(metrics["total_deposit"])}</div>'
         f'</div>'
         f'<div class="fin-box" style="--fin-color:#7c3aed;">'
-        f'<div class="fin-k">🏢 월 임대료(월세) 합계</div>'
+        f'<div class="fin-k">🏢 월 임대료(월세)</div>'
         f'<div class="fin-v">{db.format_manwon(metrics["total_rent"])}</div>'
         f'<div class="fin-sub">{db.format_won(metrics["total_rent"])}</div>'
         f'</div>'
         f'<div class="fin-box" style="--fin-color:#0284c7;">'
-        f'<div class="fin-k">🧾 월 관리비 합계</div>'
+        f'<div class="fin-k">🧾 월 관리비</div>'
         f'<div class="fin-v">{db.format_manwon(metrics["total_maint"])}</div>'
-        f'<div class="fin-sub">임대료+관리비 {db.format_manwon(metrics["expected_total"])}</div>'
+        f'<div class="fin-sub">합계 {db.format_manwon(metrics["expected_total"])}</div>'
         f'</div>'
         f'<div class="fin-box" style="--fin-color:#16a34a;">'
-        f'<div class="fin-k">✅ {sel_month}월 수납 완료</div>'
+        f'<div class="fin-k">✅ {sel_month}월 수납</div>'
         f'<div class="fin-v" style="color:#15803d;">{db.format_manwon(metrics["paid_total"])}</div>'
         f'<div class="fin-sub">수납율 {metrics["collection_rate"]}% ({metrics["paid_count"]}/{metrics["occupied_count"]}호)</div>'
         f'</div>'
@@ -756,7 +1035,7 @@ with tab_main:
         '</colgroup>'
         '<thead><tr>'
         '<th>구분</th><th>총 보증금</th><th>대상액<br/>(월세/관리비)</th>'
-        '<th>수납액</th><th>미납액</th><th>미납<br/>세대</th><th>수납율</th>'
+        '<th>수납액</th><th>미납액</th><th>미납</th><th>수납율</th>'
         '</tr></thead>'
         f'<tbody>{"".join(tr_html_parts)}</tbody>'
         '</table>'
@@ -764,7 +1043,7 @@ with tab_main:
     )
     st.markdown(subtotal_html, unsafe_allow_html=True)
 
-    # 2) 핵심 관리 요약 카드 4개 (스마트폰 2x2 / PC 4x1)
+    # 2) 핵심 관리 요약 카드 4개 (모바일 2x2 · 데스크탑 4x1)
     unpaid_accent = "#dc2626" if metrics["unpaid_count"] > 0 else "#16a34a"
     exp_accent = "#ea580c" if metrics["expiring_2m_count"] > 0 else "#0284c7"
     rep_accent = "#d97706" if metrics["unreported_count"] > 0 else "#16a34a"
@@ -784,46 +1063,29 @@ with tab_main:
         f'<div class="kpi-card" style="--accent:{exp_accent};">'
         '<div class="kpi-label">⏰ 2개월 이내 만기</div>'
         f'<div class="kpi-value" style="color:{exp_accent};">{metrics["expiring_2m_count"]}호</div>'
-        f'<div class="kpi-sub">60일 내 도래 · 만료경과 {metrics["expired_count"]}호</div>'
+        f'<div class="kpi-sub">60일 내 · 경과 {metrics["expired_count"]}호</div>'
         '</div>'
         f'<div class="kpi-card" style="--accent:{rep_accent};">'
         '<div class="kpi-label">📋 임대차신고 미완료</div>'
         f'<div class="kpi-value" style="color:{rep_accent};">{metrics["unreported_count"]}호</div>'
-        f'<div class="kpi-sub">입주 {metrics["occupied_count"]}호 중 미신고</div>'
+        f'<div class="kpi-sub">입주 {metrics["occupied_count"]}호 중</div>'
         '</div>'
         '</div>'
     )
     st.markdown(kpi_html, unsafe_allow_html=True)
 
-    # 2) 요약 카드 연동 원터치 필터 버튼
+    # 3) 간결한 1줄 통합 필터바 (데스크탑 3열 나란히 · 모바일 깔끔하게 압축)
     filter_choices = [
-        ("전체", f"전체 ({metrics['total_count']})"),
-        ("당월 미납", f"미납 ({metrics['unpaid_count']})"),
-        ("2개월 이내 만기", f"2개월 만기 ({metrics['expiring_2m_count']})"),
-        ("임대차신고 미완료", f"신고 미완료 ({metrics['unreported_count']})"),
-        ("입주중", f"입주 ({metrics['occupied_count']})"),
-        ("공실", f"공실 ({metrics['vacant_count']})"),
+        ("전체", f"전체 ({metrics['total_count']}호)"),
+        ("당월 미납", f"🔴 당월 미납 ({metrics['unpaid_count']}호)"),
+        ("2개월 이내 만기", f"⏰ 2개월 이내 만기 ({metrics['expiring_2m_count']}호)"),
+        ("임대차신고 미완료", f"📋 임대차신고 미완료 ({metrics['unreported_count']}호)"),
+        ("입주중", f"🏠 입주중 ({metrics['occupied_count']}호)"),
+        ("공실", f"⬜ 공실 ({metrics['vacant_count']}호)"),
     ]
-    label_map = dict(filter_choices)
     filter_keys = [k for k, _ in filter_choices]
+    filter_labels = dict(filter_choices)
 
-    st.caption("🔎 보고 싶은 항목을 눌러 해당 호실만 바로 모아보세요")
-    f_row1 = st.columns(3)
-    f_row2 = st.columns(3)
-    for idx, (fkey, flabel) in enumerate(filter_choices):
-        col = f_row1[idx] if idx < 3 else f_row2[idx - 3]
-        is_sel = st.session_state["unit_filter"] == fkey
-        with col:
-            if st.button(
-                flabel,
-                key=f"flt_btn_{fkey}",
-                type="primary" if is_sel else "secondary",
-                use_container_width=True,
-            ):
-                st.session_state["unit_filter"] = fkey
-                st.rerun()
-
-    # 3) 동별 원터치 필터 (전체 / A동 / B동) + 빠른 검색
     dong_counts = {"전체": len(units)}
     for u in units:
         dong_counts[u["dong"]] = dong_counts.get(u["dong"], 0) + 1
@@ -831,25 +1093,35 @@ with tab_main:
     if st.session_state["dong_filter"] not in dong_opts:
         st.session_state["dong_filter"] = "전체"
 
-    d_cols = st.columns(len(dong_opts))
-    for i, d_opt in enumerate(dong_opts):
-        icon = "🏢 " if d_opt == "B동" else ("🏠 " if d_opt == "A동" else "🏘️ ")
-        is_d_sel = st.session_state["dong_filter"] == d_opt
-        with d_cols[i]:
-            if st.button(
-                f"{icon}{d_opt} ({dong_counts.get(d_opt, 0)})",
-                key=f"dong_btn_{d_opt}",
-                type="primary" if is_d_sel else "secondary",
-                use_container_width=True,
-            ):
-                st.session_state["dong_filter"] = d_opt
-                st.rerun()
-
-    search_q = st.text_input(
-        "호실·임차인 검색",
-        placeholder="🔍 호실(예: 201), 임차인명, 연락처, 비고 검색...",
-        label_visibility="collapsed",
-    ).strip()
+    fc1, fc2, fc3 = st.columns([1.2, 0.9, 1.4])
+    with fc1:
+        sel_flt = st.selectbox(
+            "상태 필터",
+            filter_keys,
+            index=filter_keys.index(st.session_state["unit_filter"]) if st.session_state["unit_filter"] in filter_keys else 0,
+            format_func=lambda k: filter_labels[k],
+            label_visibility="collapsed",
+        )
+        if sel_flt != st.session_state["unit_filter"]:
+            st.session_state["unit_filter"] = sel_flt
+            st.rerun()
+    with fc2:
+        sel_dong = st.selectbox(
+            "동 필터",
+            dong_opts,
+            index=dong_opts.index(st.session_state["dong_filter"]),
+            format_func=lambda d: f"{'🏘️ ' if d == '전체' else ('🏠 ' if d == 'A동' else '🏢 ')}{d} ({dong_counts.get(d, 0)}호)",
+            label_visibility="collapsed",
+        )
+        if sel_dong != st.session_state["dong_filter"]:
+            st.session_state["dong_filter"] = sel_dong
+            st.rerun()
+    with fc3:
+        search_q = st.text_input(
+            "검색",
+            placeholder="🔍 호실(201), 임차인, 연락처, 비고 검색...",
+            label_visibility="collapsed",
+        ).strip()
 
     # 필터 적용
     filtered_units: List[Dict[str, Any]] = []
@@ -869,282 +1141,101 @@ with tab_main:
             continue
         elif active_flt == "공실" and not u["is_vacant"]:
             continue
-
         if search_q:
             hay = f"{u['room_label']} {u['tenant_name']} {u['phone']} {u['note']} {u['expiry_date']}".lower()
             if search_q.lower() not in hay:
                 continue
         filtered_units.append(u)
 
-    # 필터 결과 헤더 + 빠른 CSV 백업 버튼
-    hdr_l, hdr_r = st.columns([1.6, 1])
-    with hdr_l:
-        st.markdown(f"**표시 중: `{label_map.get(active_flt, active_flt)}` · {len(filtered_units)}호실**")
-    with hdr_r:
-        csv_bytes_quick = sync_mod.export_units_to_csv_bytes(units, sel_year, sel_month)
-        st.download_button(
-            "📥 CSV 백업",
-            data=csv_bytes_quick,
-            file_name=f"회기동_임대관리_{sel_year}{sel_month:02d}_{today.strftime('%Y%m%d')}.csv",
-            mime="text/csv",
-            use_container_width=True,
-        )
+    st.caption(f"표시 중: **{filter_labels.get(active_flt, active_flt)}** · **{active_dong}** · 총 **{len(filtered_units)}호실**")
 
-    # 4) 호실별 카드 리스트
+    # 4) 호실 카드 리스트 (데스크탑 2열 그리드 · 스마트폰 자동 1열 풀폭!)
     if not filtered_units:
         st.info("선택한 조건에 해당하는 호실이 없습니다.")
     else:
-        for u in filtered_units:
-            cid = u["id"]
-            if u["is_vacant"]:
-                card_accent = "#94a3b8"
-                pay_pill = '<span class="pill pill-vacant">공실</span>'
-            elif u["is_paid"]:
-                card_accent = "#16a34a"
-                pdate_txt = f" ({u['payment_date'][5:]})" if u["payment_date"] else ""
-                pay_pill = f'<span class="pill pill-paid">✅ 완납{html_lib.escape(pdate_txt)}</span>'
-            else:
-                card_accent = "#dc2626"
-                pay_pill = '<span class="pill pill-unpaid">🔴 당월 미납</span>'
-
-            if u["expiry_state"] in ("expired", "soon") and not u["is_vacant"]:
-                exp_pill = f'<span class="pill pill-exp-red">⏰ {html_lib.escape(u["expiry_badge"])}</span>'
-            else:
-                exp_pill = f'<span class="pill pill-exp-ok">📅 {html_lib.escape(u["expiry_badge"])}</span>'
-
-            if u["report_status"] == "완료":
-                rep_pill = '<span class="pill pill-rep-done">신고완료</span>'
-            elif u["report_status"] == "대상아님":
-                rep_pill = '<span class="pill pill-rep-na">신고대상아님</span>'
-            else:
-                rep_pill = '<span class="pill pill-rep-miss">신고미완료</span>'
-
-            period_str = (
-                f"{u['start_date'] or '미입력'} ~ {u['expiry_date'] or '미입력'}"
-            )
-            rent_str = (
-                f"월 {db.format_manwon(u['rent'])} + 관리 {db.format_manwon(u['maintenance_fee'])}"
-                if u["rent"] > 0
-                else f"전세(월세0) + 관리 {db.format_manwon(u['maintenance_fee'])}"
-            )
-            note_html = ""
-            note_parts = []
-            if u["note"]:
-                note_parts.append(f"📝 {u['note']}")
-            if u["repair_count"] > 0:
-                note_parts.append(f"🔧 수리 {u['repair_count']}건 ({u['repair_summary']})")
-            if note_parts:
-                note_html = f'<div class="unit-note">{html_lib.escape(" | ".join(note_parts))}</div>'
-
-            # 전화/문자 바로가기 링크
-            links_html = ""
-            if u["phone"]:
-                tel_href = make_tel_href(u["phone"])
-                sms_body = (
-                    f"[회기동 관리안내] {u['room_label']} {u['tenant_name']}님, "
-                    f"{sel_year}년 {sel_month}월 임대료/관리비 합계 {db.format_won(u['total_bill'])} "
-                    f"납부 확인 부탁드립니다. 감사합니다."
-                )
-                sms_href = make_sms_href(u["phone"], sms_body)
-                links_html = (
-                    f'<div class="quick-link-row">'
-                    f'<a class="qlink qlink-call" href="{tel_href}">📞 {html_lib.escape(u["phone"])}</a>'
-                    f'<a class="qlink qlink-sms" href="{sms_href}">💬 납부안내 문자</a>'
-                    f"</div>"
-                )
-
-            card_html = (
-                f'<div class="unit-card" style="--card-accent:{card_accent};">'
-                f'<div class="unit-head">'
-                f'<div class="unit-title">{html_lib.escape(u["room_label"])}'
-                f'<span class="unit-tenant">{html_lib.escape(u["tenant_name"])}</span></div>'
-                f'<div class="pill-row">{pay_pill}{exp_pill}{rep_pill}</div>'
-                f'</div>'
-                f'<div class="unit-meta-grid">'
-                f'<div class="unit-meta-item"><span class="unit-meta-k">보증금</span>'
-                f'<span class="unit-meta-v">{db.format_manwon(u["deposit"])}</span></div>'
-                f'<div class="unit-meta-item"><span class="unit-meta-k">월 합계 ({db.format_won(u["total_bill"])})</span>'
-                f'<span class="unit-meta-v">{html_lib.escape(rent_str)}</span></div>'
-                f'<div class="unit-meta-item" style="grid-column: span 2;">'
-                f'<span class="unit-meta-k">계약기간 (시작일 ~ 만기일)</span>'
-                f'<span class="unit-meta-v">{html_lib.escape(period_str)}</span></div>'
-                f'</div>'
-                f'{note_html}'
-                f'{links_html}'
-                f'</div>'
-            )
-            st.markdown(card_html, unsafe_allow_html=True)
-
-            # 원터치 상태 변경 버튼 + 인라인 수정 Expander
-            act_c1, act_c2 = st.columns(2)
-            with act_c1:
-                if not u["is_vacant"]:
-                    if u["is_paid"]:
-                        if st.button("↩️ 미납으로 변경", key=f"unpay_{cid}_{sel_year}_{sel_month}", use_container_width=True):
-                            db.set_payment_status(cid, sel_year, sel_month, False)
-                            st.rerun()
-                    else:
-                        if st.button("✅ 완납 처리", key=f"pay_{cid}_{sel_year}_{sel_month}", type="primary", use_container_width=True):
-                            db.set_payment_status(cid, sel_year, sel_month, True)
-                            st.rerun()
-                else:
-                    st.button("공실 상태", key=f"vac_{cid}", disabled=True, use_container_width=True)
-
-            with act_c2:
-                if not u["is_vacant"] and u["report_status"] != "완료":
-                    if st.button("📋 임대차신고 완료", key=f"rep_done_{cid}", use_container_width=True):
-                        db.upsert_contract({**u, "report_status": "완료"}, contract_id=cid)
-                        st.rerun()
-                elif not u["is_vacant"]:
-                    if st.button("📋 신고상태 미완료로", key=f"rep_undo_{cid}", use_container_width=True):
-                        db.upsert_contract({**u, "report_status": "미완료"}, contract_id=cid)
-                        st.rerun()
-                else:
-                    st.button("신고 해당없음", key=f"rep_vac_{cid}", disabled=True, use_container_width=True)
-
-            with st.expander(f"✏️ {u['room_label']} 상세정보·계약·비고 수정"):
-                with st.form(f"edit_contract_{cid}"):
-                    ec1, ec2 = st.columns(2)
-                    with ec1:
-                        e_dong = st.text_input("동", value=u["dong"])
-                        e_tenant = st.text_input("임차인명", value=u["tenant_name"])
-                        e_occ = st.selectbox(
-                            "입주상태",
-                            ["입주", "공실"],
-                            index=0 if u["occupancy_status"] == "입주" else 1,
-                        )
-                        e_dep = st.number_input("보증금 (원)", min_value=0, step=1000000, value=int(u["deposit"]))
-                        e_start = st.text_input("계약시작일 (YYYY-MM-DD)", value=u["start_date"], placeholder="예: 2025-07-22")
-                    with ec2:
-                        e_room = st.text_input("호수", value=u["room"])
-                        e_phone = st.text_input("연락처", value=u["phone"], placeholder="010-0000-0000")
-                        e_rep_opts = ["미완료", "완료", "대상아님"]
-                        e_rep = st.selectbox(
-                            "주택임대차신고여부",
-                            e_rep_opts,
-                            index=e_rep_opts.index(u["report_status"]) if u["report_status"] in e_rep_opts else 0,
-                        )
-                        e_rent = st.number_input("월세 (원)", min_value=0, step=10000, value=int(u["rent"]))
-                        e_exp = st.text_input("계약만기일 (YYYY-MM-DD)", value=u["expiry_date"], placeholder="예: 2027-07-21")
-
-                    e_mfee = st.number_input("관리비 (원)", min_value=0, step=10000, value=int(u["maintenance_fee"]))
-                    e_note = st.text_area("비고 (민원·수선이력·특약)", value=u["note"], height=75)
-
-                    save_btn = st.form_submit_button("💾 변경사항 저장", type="primary", use_container_width=True)
-                    if save_btn:
-                        db.upsert_contract(
-                            {
-                                "dong": e_dong,
-                                "room": e_room,
-                                "tenant_name": e_tenant,
-                                "phone": e_phone,
-                                "deposit": int(e_dep),
-                                "rent": int(e_rent),
-                                "maintenance_fee": int(e_mfee),
-                                "start_date": e_start.strip(),
-                                "expiry_date": e_exp.strip(),
-                                "report_status": e_rep,
-                                "occupancy_status": e_occ,
-                                "note": e_note.strip(),
-                            },
-                            contract_id=cid,
-                        )
-                        st.success(f"{e_dong} {e_room}호 정보가 저장되었습니다.")
-                        st.rerun()
-
-                if st.button(f"🗑️ {u['room_label']} 삭제", key=f"del_c_{cid}"):
-                    st.session_state[f"confirm_del_{cid}"] = True
-                if st.session_state.get(f"confirm_del_{cid}"):
-                    st.warning(f"정말 `{u['room_label']} ({u['tenant_name']})` 데이터를 삭제할까요?")
-                    dc1, dc2 = st.columns(2)
-                    with dc1:
-                        if st.button("예, 삭제합니다", key=f"yes_del_{cid}", type="primary", use_container_width=True):
-                            db.delete_contract(cid)
-                            st.session_state.pop(f"confirm_del_{cid}", None)
-                            st.rerun()
-                    with dc2:
-                        if st.button("취소", key=f"no_del_{cid}", use_container_width=True):
-                            st.session_state.pop(f"confirm_del_{cid}", None)
-                            st.rerun()
+        for i in range(0, len(filtered_units), 2):
+            row_cols = st.columns(2)
+            with row_cols[0]:
+                render_unit_card(filtered_units[i])
+            if i + 1 < len(filtered_units):
+                with row_cols[1]:
+                    render_unit_card(filtered_units[i + 1])
 
     st.divider()
 
-    # 5) 새 호실/계약 추가 & 전체 표 보기
-    with st.expander("➕ 새 호실 / 계약 추가"):
-        with st.form("add_new_contract"):
-            nc1, nc2 = st.columns(2)
-            with nc1:
-                n_dong = st.selectbox("동", ["A동", "B동", "기타"])
-                n_tenant = st.text_input("임차인명", placeholder="홍길동 (공실이면 공실 입력)")
-                n_dep = st.number_input("보증금 (원)", min_value=0, step=1000000, value=10000000)
-                n_start = st.text_input("계약시작일", value=today.isoformat())
-            with nc2:
-                n_room = st.text_input("호수", placeholder="예: 501")
-                n_phone = st.text_input("연락처", placeholder="010-0000-0000")
-                n_rent = st.number_input("월세 (원)", min_value=0, step=10000, value=450000)
-                n_exp = st.text_input(
-                    "계약만기일",
-                    value=(today + datetime.timedelta(days=730)).isoformat(),
-                )
-            nc3, nc4 = st.columns(2)
-            with nc3:
-                n_mfee = st.number_input("관리비 (원)", min_value=0, step=10000, value=80000)
-            with nc4:
-                n_rep = st.selectbox("주택임대차신고여부", ["미완료", "완료", "대상아님"])
-            n_note = st.text_area("비고 (민원·수선이력)", height=70)
-            if st.form_submit_button("✅ 호실 추가", type="primary", use_container_width=True):
-                if not n_room.strip():
-                    st.error("호수를 입력해 주세요.")
-                else:
-                    db.upsert_contract(
-                        {
-                            "dong": n_dong,
-                            "room": n_room.strip(),
-                            "tenant_name": n_tenant.strip() or "공실",
-                            "phone": n_phone.strip(),
-                            "deposit": int(n_dep),
-                            "rent": int(n_rent),
-                            "maintenance_fee": int(n_mfee),
-                            "start_date": n_start.strip(),
-                            "expiry_date": n_exp.strip(),
-                            "report_status": n_rep,
-                            "occupancy_status": "공실" if not n_tenant.strip() or "공실" in n_tenant else "입주",
-                            "note": n_note.strip(),
-                        }
-                    )
-                    st.success(f"{n_dong} {n_room}호가 추가되었습니다.")
-                    st.rerun()
-
-    with st.expander("📊 전체 39가구 통합 표 보기 (PC 확인용)"):
-        df_all = sync_mod.build_export_dataframe(units, sel_year, sel_month)
-        display_cols = [
-            "호실", "입주상태", "임차인명", "연락처", "보증금", "월세", "관리비",
-            "계약시작일", "계약만기일", "주택임대차신고여부", "당월수납상태", "비고(민원·수선이력)",
-        ]
-        st.dataframe(df_all[display_cols], width="stretch", hide_index=True)
+    # 5) 새 호실 추가 & 전체 표 보기
+    b_c1, b_c2 = st.columns(2)
+    with b_c1:
+        with st.expander("➕ 새 호실 / 계약 추가"):
+            with st.form("add_new_contract"):
+                nc1, nc2 = st.columns(2)
+                with nc1:
+                    n_dong = st.selectbox("동", ["A동", "B동", "기타"])
+                    n_tenant = st.text_input("임차인명", placeholder="홍길동 (공실이면 공실)")
+                    n_dep = st.number_input("보증금 (원)", min_value=0, step=1000000, value=10000000)
+                    n_start = st.text_input("계약시작일", value=today.isoformat())
+                with nc2:
+                    n_room = st.text_input("호수", placeholder="예: 501")
+                    n_phone = st.text_input("연락처", placeholder="010-0000-0000")
+                    n_rent = st.number_input("월세 (원)", min_value=0, step=10000, value=450000)
+                    n_exp = st.text_input("계약만기일", value=(today + datetime.timedelta(days=730)).isoformat())
+                nc3, nc4 = st.columns(2)
+                with nc3:
+                    n_mfee = st.number_input("관리비 (원)", min_value=0, step=10000, value=80000)
+                with nc4:
+                    n_rep = st.selectbox("주택임대차신고여부", ["미완료", "완료", "대상아님"])
+                n_note = st.text_area("비고 (민원·수선이력)", height=70)
+                if st.form_submit_button("✅ 호실 추가", type="primary", use_container_width=True):
+                    if not n_room.strip():
+                        st.error("호수를 입력해 주세요.")
+                    else:
+                        db.upsert_contract(
+                            {
+                                "dong": n_dong,
+                                "room": n_room.strip(),
+                                "tenant_name": n_tenant.strip() or "공실",
+                                "phone": n_phone.strip(),
+                                "deposit": int(n_dep),
+                                "rent": int(n_rent),
+                                "maintenance_fee": int(n_mfee),
+                                "start_date": n_start.strip(),
+                                "expiry_date": n_exp.strip(),
+                                "report_status": n_rep,
+                                "occupancy_status": "공실" if not n_tenant.strip() or "공실" in n_tenant else "입주",
+                                "note": n_note.strip(),
+                            }
+                        )
+                        st.success(f"{n_dong} {n_room}호가 추가되었습니다.")
+                        st.rerun()
+    with b_c2:
+        with st.expander("📊 전체 39가구 통합 표 보기 (PC용)"):
+            df_all = sync_mod.build_export_dataframe(units, sel_year, sel_month)
+            display_cols = [
+                "호실", "입주상태", "임차인명", "연락처", "보증금", "월세", "관리비",
+                "계약시작일", "계약만기일", "주택임대차신고여부", "당월수납상태", "비고(민원·수선이력)",
+            ]
+            st.dataframe(df_all[display_cols], width="stretch", hide_index=True)
 
 # ------------------------------------------------------------------------------
-# TAB 2: 수리·보수 이력 관리 (기존 사진/영수증 보존 + 신규 업로드)
+# TAB 2: 수리·보수 이력 관리
 # ------------------------------------------------------------------------------
 with tab_repairs:
     repairs = db.list_repairs()
     total_repair_cost = sum(db.parse_int_safe(r.get("cost", 0)) for r in repairs)
 
     st.markdown(
-        f"""
-        <div class="kpi-grid">
-            <div class="kpi-card" style="--accent:#0284c7;">
-                <div class="kpi-label">🔧 누적 수리 건수</div>
-                <div class="kpi-value">{len(repairs)}건</div>
-                <div class="kpi-sub">회기동 A·B동 전체</div>
-            </div>
-            <div class="kpi-card" style="--accent:#ea580c;">
-                <div class="kpi-label">💰 누적 수리 비용</div>
-                <div class="kpi-value">{db.format_manwon(total_repair_cost)}</div>
-                <div class="kpi-sub">{db.format_won(total_repair_cost)}</div>
-            </div>
-        </div>
-        """,
+        '<div class="kpi-grid">'
+        '<div class="kpi-card" style="--accent:#0284c7;">'
+        '<div class="kpi-label">🔧 누적 수리 건수</div>'
+        f'<div class="kpi-value">{len(repairs)}건</div>'
+        '<div class="kpi-sub">회기동 A·B동 전체</div>'
+        '</div>'
+        '<div class="kpi-card" style="--accent:#ea580c;">'
+        '<div class="kpi-label">💰 누적 수리 비용</div>'
+        f'<div class="kpi-value">{db.format_manwon(total_repair_cost)}</div>'
+        f'<div class="kpi-sub">{db.format_won(total_repair_cost)}</div>'
+        '</div>'
+        '</div>',
         unsafe_allow_html=True,
     )
 
@@ -1193,24 +1284,17 @@ with tab_repairs:
                 r["repair_date"] or "",
                 r["description"] or "",
             )
+            desc_part = (" · " + html_lib.escape(str(r["description"]))) if r.get("description") else ""
             st.markdown(
-                f"""
-                <div class="unit-card" style="--card-accent:#0284c7;">
-                    <div class="unit-head">
-                        <div class="unit-title">{html_lib.escape(str(r['dong']))} {html_lib.escape(rm_disp)} · {html_lib.escape(str(r['title']))}</div>
-                        <div class="pill-row">
-                            <span class="pill pill-rep-done">{html_lib.escape(str(r['category']))}</span>
-                            <span class="pill pill-exp-red">{db.format_won(r['cost'])}</span>
-                        </div>
-                    </div>
-                    <div style="font-size:0.84rem; color:#475569;">
-                        📅 {html_lib.escape(str(r['repair_date']))} {(' · ' + html_lib.escape(str(r['description']))) if r.get('description') else ''}
-                    </div>
-                    <div class="quick-link-row">
-                        <a class="qlink qlink-call" href="{glink}" target="_blank">📅 구글 캘린더 등록</a>
-                    </div>
-                </div>
-                """,
+                f'<div class="unit-card" style="--card-accent:#0284c7;">'
+                f'<div class="unit-head">'
+                f'<div class="unit-title">{html_lib.escape(str(r["dong"]))} {html_lib.escape(rm_disp)} · {html_lib.escape(str(r["title"]))}</div>'
+                f'<div class="pill-row"><span class="pill pill-rep-done">{html_lib.escape(str(r["category"]))}</span>'
+                f'<span class="pill pill-exp-red">{db.format_won(r["cost"])}</span></div>'
+                f'</div>'
+                f'<div style="font-size:0.84rem; color:#475569;">📅 {html_lib.escape(str(r["repair_date"]))}{desc_part}</div>'
+                f'<div class="quick-link-row"><a class="qlink qlink-call" href="{glink}" target="_blank">📅 구글 캘린더 등록</a></div>'
+                f'</div>',
                 unsafe_allow_html=True,
             )
             p_path = db.resolve_repair_image_path(r.get("photo_path", ""))
@@ -1232,7 +1316,7 @@ with tab_repairs:
 # ------------------------------------------------------------------------------
 with tab_cal:
     pro_email = db.get_setting("pro_google_email", db.DEFAULT_PRO_GOOGLE_EMAIL)
-    st.caption(f"연동 구글 캘린더 계정: **{pro_email}** (변경은 [⚙️ 설정/연동 안내] 탭)")
+    st.caption(f"연동 구글 캘린더 계정: **{pro_email}**")
 
     with st.expander("➕ 새 일정 등록", expanded=False):
         with st.form("add_sched_form"):
@@ -1263,22 +1347,16 @@ with tab_cal:
                 s["event_date"] or "",
                 s["description"] or "",
             )
+            desc_part = (" · " + html_lib.escape(str(s["description"]))) if s.get("description") else ""
             st.markdown(
-                f"""
-                <div class="unit-card" style="--card-accent:#4f46e5;">
-                    <div class="unit-head">
-                        <div class="unit-title">{html_lib.escape(str(s['title']))}</div>
-                        <span class="pill pill-rep-done">📅 {html_lib.escape(str(s['event_date']))}</span>
-                    </div>
-                    <div style="font-size:0.84rem; color:#475569;">
-                        🏠 {html_lib.escape(str(s['dong']))} {html_lib.escape(str(s['room']))}
-                        {(' · ' + html_lib.escape(str(s['description']))) if s.get('description') else ''}
-                    </div>
-                    <div class="quick-link-row">
-                        <a class="qlink qlink-call" href="{glink}" target="_blank">📅 구글 캘린더에 추가</a>
-                    </div>
-                </div>
-                """,
+                f'<div class="unit-card" style="--card-accent:#4f46e5;">'
+                f'<div class="unit-head">'
+                f'<div class="unit-title">{html_lib.escape(str(s["title"]))}</div>'
+                f'<span class="pill pill-rep-done">📅 {html_lib.escape(str(s["event_date"]))}</span>'
+                f'</div>'
+                f'<div style="font-size:0.84rem; color:#475569;">🏠 {html_lib.escape(str(s["dong"]))} {html_lib.escape(str(s["room"]))}{desc_part}</div>'
+                f'<div class="quick-link-row"><a class="qlink qlink-call" href="{glink}" target="_blank">📅 구글 캘린더에 추가</a></div>'
+                f'</div>',
                 unsafe_allow_html=True,
             )
             if st.button("🗑️ 일정 삭제", key=f"del_sc_{s['id']}"):
@@ -1295,10 +1373,10 @@ with tab_cal:
         if hasattr(st, "iframe"):
             st.iframe(embed_url, height=500)
         else:
-            st.components.v1.iframe(embed_url, height=500, scrolling=True)
+            components.iframe(embed_url, height=500, scrolling=True)
 
 # ------------------------------------------------------------------------------
-# TAB 4: 임대차 법령·판례 검색 (기존 로컬 캐시 100% 활용 + 실시간 API)
+# TAB 4: 임대차 법령·판례 검색
 # ------------------------------------------------------------------------------
 with tab_law:
     st.markdown("**⚖️ 임대차 관련 법령 · 판례 빠른 조회**")
@@ -1329,7 +1407,7 @@ with tab_law:
     ext_law_url = f"https://www.law.go.kr/lsSc.do?menuId=1&query={urllib.parse.quote(st.session_state['law_query'] or '주택임대차보호법')}"
     st.caption(f"{law_status} · [국가법령정보센터에서 직접 보기 ↗]({ext_law_url})")
 
-    for idx, it in enumerate(items[:15]):
+    for it in items[:15]:
         title = it.get("title", "제목 없음")
         sub = it.get("sub", "")
         with st.expander(f"📄 {title}"):
@@ -1348,13 +1426,12 @@ with tab_law:
                 st.info("상세 본문을 불러오지 못했습니다. 위 국가법령정보센터 바로가기를 이용해 주세요.")
 
 # ------------------------------------------------------------------------------
-# TAB 5: 설정 / 구글 시트 연동 안내 / CSV 백업·복원 (3단계 핵심)
+# TAB 5: 설정 / 구글 시트 연동 안내 / CSV 백업·복원
 # ------------------------------------------------------------------------------
 with tab_settings:
     st.subheader("☁️ 프로 계정 구글 시트 양방향 연동")
     st.markdown(
-        "복잡한 Google Cloud OAuth 없이 **Google Apps Script 웹앱 URL** 하나만 연결하면 "
-        "Streamlit Cloud가 재시작되어도 39가구·수납·수리·일정 데이터가 내 구글 드라이브에 안전하게 보관됩니다."
+        "Google Apps Script 웹앱 URL로 내 구글 드라이브 스프레드시트와 안전하게 양방향 동기화합니다."
     )
 
     secret_url = get_secret_apps_script_url()
@@ -1410,41 +1487,24 @@ with tab_settings:
             else:
                 st.error(msg)
 
-    # 3단계 연결 안내 + Apps Script 서버 코드 복사
     with st.expander("📖 구글 시트 3단계 연결 안내 & Apps Script 서버 코드 (그대로 복사)", expanded=not bool(active_script_url)):
         st.markdown(
             """
-            ### ✅ 3단계 초간단 연결 방법 (약 2분 소요)
-            1. **구글 시트 생성 및 스크립트 열기**
-               - 내 구글 드라이브(프로 계정)에서 새 **Google 스프레드시트**를 만듭니다 (예: `회기동_임대관리_DB`).
-               - 상단 메뉴에서 **`[확장 프로그램]` → `[Apps Script]`**를 클릭합니다.
-               - 편집기에 원래 있던 `function myFunction()...` 코드를 **모두 지우고**, 아래 서버 코드를 그대로 복사해 붙여넣은 뒤 **저장(💾 / Ctrl+S)** 합니다.
-            2. **웹 앱으로 배포**
-               - Apps Script 우측 상단의 **`[배포]` → `[새 배포]`** 클릭 → 톱니바퀴에서 유형 **`[웹 앱]`** 선택
-               - **다음 사용자 권한으로 실행**: **`나`**
-               - **액세스 권한이 있는 사용자**: **`모든 사용자`** *(필수! 그래야 Streamlit Cloud 서버가 접속 가능)*
-               - **`[배포]`** 클릭 → 권한 승인(고급 → 안전하지 않음으로 이동 → 허용) 후 나오는 **웹 앱 URL**(`https://script.google.com/macros/s/.../exec`)을 복사합니다.
-            3. **앱에 URL 연결 (영구 보존 권장)**
-               - 위 입력창에 URL을 붙여넣고 **`[💾 웹앱 URL 저장]`** → **`[⬆️ 구글 시트로 저장]`** 을 누릅니다.
-               - **Streamlit Cloud 재시작 시에도 URL이 유지되도록**, Streamlit Cloud 관리 화면의 **`Settings → Secrets`**에 아래 한 줄을 넣어두시면 완벽합니다:
+            ### ✅ 3단계 초간단 연결 방법
+            1. 새 구글 스프레드시트 생성 → 상단 **`[확장 프로그램] → [Apps Script]`** 클릭 → 아래 코드를 붙여넣고 저장(💾)
+            2. 우측 상단 **`[배포] → [새 배포]`** → 유형 **`[웹 앱]`** → 실행 주체 **`나`**, 액세스 권한 **`모든 사용자`** 선택 후 **`[배포]`**
+            3. 발급된 **`https://script.google.com/macros/s/.../exec`** URL을 위 입력칸(또는 Streamlit Secrets)에 저장
             """
         )
         st.code('APPS_SCRIPT_URL = "https://script.google.com/macros/s/여기에_복사한_URL_붙여넣기/exec"', language="toml")
-        st.markdown("#### 📋 구글 시트 `[확장 프로그램 > Apps Script]`에 그대로 붙여넣을 서버 코드")
         st.code(sync_mod.APPS_SCRIPT_CODE, language="javascript")
 
     st.divider()
 
-    # CSV 백업 및 복원
     st.subheader("💾 CSV 백업 / 복원 (엑셀 호환 UTF-8 BOM)")
-    st.caption(
-        "기본 11개 컬럼(호실, 임차인명, 연락처, 보증금, 월세, 관리비, 계약시작일, 계약만기일, "
-        "주택임대차신고여부, 당월수납상태, 비고)과 기존 데이터 컬럼을 모두 포함합니다."
-    )
-
     csv_bytes = sync_mod.export_units_to_csv_bytes(units, sel_year, sel_month)
     st.download_button(
-        "📥 [CSV 백업] 전체 39가구 내려받기 (엑셀 한글 깨짐 방지 UTF-8 BOM)",
+        "📥 [CSV 백업] 전체 39가구 내려받기 (UTF-8 BOM)",
         data=csv_bytes,
         file_name=f"회기동_임대관리_39가구_{sel_year}{sel_month:02d}_{today.strftime('%Y%m%d')}.csv",
         mime="text/csv",
@@ -1452,11 +1512,7 @@ with tab_settings:
         use_container_width=True,
     )
 
-    uploaded_csv = st.file_uploader(
-        "📤 [CSV 가져오기] 백업한 CSV 파일로 복원/일괄 반영",
-        type=["csv"],
-        help="내려받은 CSV를 엑셀에서 수정한 뒤 다시 올려 일괄 업데이트할 수도 있습니다.",
-    )
+    uploaded_csv = st.file_uploader("📤 [CSV 가져오기] 백업한 CSV 파일로 복원/일괄 반영", type=["csv"])
     if uploaded_csv is not None:
         df_up, parse_msg = sync_mod.parse_uploaded_csv(uploaded_csv.getvalue())
         if df_up is None:
@@ -1477,16 +1533,7 @@ with tab_settings:
 
     st.divider()
 
-    # 화면 및 계정 설정
-    st.subheader("🎨 화면 · 계정 설정")
-    f_opts = ["보통", "크게", "아주 크게"]
-    cur_f = st.session_state["font_mode"] if st.session_state["font_mode"] in f_opts else "크게"
-    new_f = st.radio("스마트폰 글씨 크기", f_opts, index=f_opts.index(cur_f), horizontal=True)
-    if new_f != st.session_state["font_mode"]:
-        st.session_state["font_mode"] = new_f
-        db.set_setting("font_scale", new_f)
-        st.rerun()
-
+    st.subheader("🎨 계정 설정 & 바로가기")
     with st.form("account_settings_form"):
         cur_email = db.get_setting("pro_google_email", db.DEFAULT_PRO_GOOGLE_EMAIL)
         cur_oc = db.get_setting("law_oc_id", db.DEFAULT_LAW_OC_ID)
@@ -1504,13 +1551,10 @@ with tab_settings:
             + urllib.parse.quote(db.APP_PUBLIC_URL, safe="")
         )
         st.markdown(
-            f"""
-            <div style="text-align:center; padding:8px;">
-                <img src="{qr_url}" width="150" height="150" style="border-radius:10px; border:1px solid #cbd5e1; padding:6px; background:#fff;" />
-                <div style="margin-top:6px; font-size:0.84rem; color:#475569;">
-                    <a href="{db.APP_PUBLIC_URL}" target="_blank">{db.APP_PUBLIC_URL}</a>
-                </div>
-            </div>
-            """,
+            f'<div style="text-align:center; padding:8px;">'
+            f'<img src="{qr_url}" width="150" height="150" style="border-radius:10px; border:1px solid #cbd5e1; padding:6px; background:#fff;" />'
+            f'<div style="margin-top:6px; font-size:0.84rem; color:#475569;">'
+            f'<a href="{db.APP_PUBLIC_URL}" target="_blank">{db.APP_PUBLIC_URL}</a>'
+            f'</div></div>',
             unsafe_allow_html=True,
         )
