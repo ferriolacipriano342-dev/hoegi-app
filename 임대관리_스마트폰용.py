@@ -158,6 +158,8 @@ st.markdown(
         }}
 
         /* 입력창 · 셀렉트박스 라이트 스타일 */
+        .stSelectbox [data-baseweb="select"] > div,
+        .stSelectbox [data-baseweb="select"] > div > div,
         [data-baseweb="select"] > div,
         [data-baseweb="input"] > div,
         [data-baseweb="textarea"] > div,
@@ -169,6 +171,8 @@ st.markdown(
             border-color: #cbd5e1 !important;
             border-radius: 10px !important;
         }}
+        .stSelectbox [data-baseweb="select"] span,
+        .stSelectbox [data-baseweb="select"] div,
         [data-baseweb="select"] span,
         [data-baseweb="select"] svg {{
             color: #0f172a !important;
@@ -179,40 +183,49 @@ st.markdown(
             color: #94a3b8 !important;
         }}
 
-        /* 버튼 스타일 (라이트 카드형 · 높은 대비) */
-        .stButton > button, .stDownloadButton > button {{
+        /* 버튼 스타일 (tooltip 래퍼 포함 모든 버튼에 일관 적용) */
+        .stButton button, .stDownloadButton button {{
             min-height: 42px !important;
             border-radius: 10px !important;
             font-weight: 700 !important;
             transition: all 0.15s ease !important;
         }}
-        .stButton > button[kind="secondary"],
-        .stButton > button:not([kind="primary"]),
-        .stDownloadButton > button {{
+        .stButton button[data-testid="stBaseButton-secondary"],
+        .stButton button[kind="secondary"],
+        .stDownloadButton button[data-testid="stBaseButton-secondary"],
+        .stDownloadButton button[kind="secondary"] {{
             background-color: #ffffff !important;
             color: #1e293b !important;
             border: 1px solid #cbd5e1 !important;
             box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05) !important;
         }}
-        .stButton > button[kind="secondary"]:hover,
-        .stDownloadButton > button:hover {{
+        .stButton button[data-testid="stBaseButton-secondary"]:hover,
+        .stButton button[kind="secondary"]:hover,
+        .stDownloadButton button[data-testid="stBaseButton-secondary"]:hover,
+        .stDownloadButton button[kind="secondary"]:hover {{
             background-color: #eff6ff !important;
             border-color: #93c5fd !important;
             color: #1d4ed8 !important;
         }}
-        .stButton > button[kind="primary"],
-        .stDownloadButton > button[kind="primary"] {{
+        .stButton button[data-testid="stBaseButton-primary"],
+        .stButton button[kind="primary"],
+        .stDownloadButton button[data-testid="stBaseButton-primary"],
+        .stDownloadButton button[kind="primary"] {{
             background-color: #1d4ed8 !important;
             color: #ffffff !important;
             border: 1px solid #1d4ed8 !important;
             box-shadow: 0 2px 6px rgba(29, 78, 216, 0.25) !important;
         }}
-        .stButton > button[kind="primary"] p,
-        .stDownloadButton > button[kind="primary"] p {{
+        .stButton button[data-testid="stBaseButton-primary"] p,
+        .stButton button[kind="primary"] p,
+        .stDownloadButton button[data-testid="stBaseButton-primary"] p,
+        .stDownloadButton button[kind="primary"] p {{
             color: #ffffff !important;
         }}
-        .stButton > button[kind="secondary"] p,
-        .stDownloadButton > button[kind="secondary"] p {{
+        .stButton button[data-testid="stBaseButton-secondary"] p,
+        .stButton button[kind="secondary"] p,
+        .stDownloadButton button[data-testid="stBaseButton-secondary"] p,
+        .stDownloadButton button[kind="secondary"] p {{
             color: #1e293b !important;
         }}
 
@@ -751,36 +764,27 @@ with tab_main:
                     f"</div>"
                 )
 
-            st.markdown(
-                f"""
-                <div class="unit-card" style="--card-accent:{card_accent};">
-                    <div class="unit-head">
-                        <div class="unit-title">
-                            {html_lib.escape(u['room_label'])}
-                            <span class="unit-tenant">{html_lib.escape(u['tenant_name'])}</span>
-                        </div>
-                        <div class="pill-row">{pay_pill}{exp_pill}{rep_pill}</div>
-                    </div>
-                    <div class="unit-meta-grid">
-                        <div class="unit-meta-item">
-                            <span class="unit-meta-k">보증금</span>
-                            <span class="unit-meta-v">{db.format_manwon(u['deposit'])}</span>
-                        </div>
-                        <div class="unit-meta-item">
-                            <span class="unit-meta-k">월 합계 ({db.format_won(u['total_bill'])})</span>
-                            <span class="unit-meta-v">{html_lib.escape(rent_str)}</span>
-                        </div>
-                        <div class="unit-meta-item" style="grid-column: span 2;">
-                            <span class="unit-meta-k">계약기간 (시작일 ~ 만기일)</span>
-                            <span class="unit-meta-v">{html_lib.escape(period_str)}</span>
-                        </div>
-                    </div>
-                    {note_html}
-                    {links_html}
-                </div>
-                """,
-                unsafe_allow_html=True,
+            card_html = (
+                f'<div class="unit-card" style="--card-accent:{card_accent};">'
+                f'<div class="unit-head">'
+                f'<div class="unit-title">{html_lib.escape(u["room_label"])}'
+                f'<span class="unit-tenant">{html_lib.escape(u["tenant_name"])}</span></div>'
+                f'<div class="pill-row">{pay_pill}{exp_pill}{rep_pill}</div>'
+                f'</div>'
+                f'<div class="unit-meta-grid">'
+                f'<div class="unit-meta-item"><span class="unit-meta-k">보증금</span>'
+                f'<span class="unit-meta-v">{db.format_manwon(u["deposit"])}</span></div>'
+                f'<div class="unit-meta-item"><span class="unit-meta-k">월 합계 ({db.format_won(u["total_bill"])})</span>'
+                f'<span class="unit-meta-v">{html_lib.escape(rent_str)}</span></div>'
+                f'<div class="unit-meta-item" style="grid-column: span 2;">'
+                f'<span class="unit-meta-k">계약기간 (시작일 ~ 만기일)</span>'
+                f'<span class="unit-meta-v">{html_lib.escape(period_str)}</span></div>'
+                f'</div>'
+                f'{note_html}'
+                f'{links_html}'
+                f'</div>'
             )
+            st.markdown(card_html, unsafe_allow_html=True)
 
             # 원터치 상태 변경 버튼 + 인라인 수정 Expander
             act_c1, act_c2 = st.columns(2)
