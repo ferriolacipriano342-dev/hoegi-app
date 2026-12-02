@@ -242,6 +242,122 @@ st.markdown(
             font-weight: 700 !important;
         }}
 
+        /* 알림창(st.warning / st.info / st.success / st.error) 다크모드 가독성 완벽 수정 */
+        [data-testid="stAlert"] {{
+            border-radius: 12px !important;
+            border: 1px solid #cbd5e1 !important;
+        }}
+        [data-testid="stAlert"] > div {{
+            background-color: #fffbeb !important;
+            color: #78350f !important;
+            border-radius: 12px !important;
+        }}
+        [data-testid="stAlert"] p,
+        [data-testid="stAlert"] span,
+        [data-testid="stAlert"] div {{
+            color: #1e293b !important;
+            font-weight: 600 !important;
+        }}
+
+        /* 원래 화면 복원: 동별 요약 및 전체 합계(A동·B동·합계) 카드 */
+        .subtotal-card {{
+            background: #ffffff;
+            border: 1px solid #cbd5e1;
+            border-radius: 14px;
+            padding: 12px 12px 10px 12px;
+            margin: 8px 0 14px 0;
+            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+            overflow: hidden;
+        }}
+        .subtotal-header {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px;
+            font-size: 0.94rem;
+            font-weight: 800;
+            color: #0f172a;
+            margin-bottom: 10px;
+            padding-bottom: 7px;
+            border-bottom: 1px solid #e2e8f0;
+        }}
+        .fin-strip {{
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px;
+            margin-bottom: 10px;
+        }}
+        @media (min-width: 680px) {{
+            .fin-strip {{
+                grid-template-columns: repeat(4, minmax(0, 1fr));
+            }}
+        }}
+        .fin-box {{
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-left: 4px solid var(--fin-color, #1d4ed8);
+            border-radius: 10px;
+            padding: 8px 10px;
+            min-width: 0;
+        }}
+        .fin-k {{
+            font-size: 0.72rem;
+            font-weight: 700;
+            color: #64748b;
+        }}
+        .fin-v {{
+            font-size: 1.05rem;
+            font-weight: 900;
+            color: #0f172a;
+            margin-top: 2px;
+            line-height: 1.2;
+        }}
+        .fin-sub {{
+            font-size: 0.7rem;
+            color: #64748b;
+            margin-top: 2px;
+            word-break: break-all;
+        }}
+        .subtotal-table {{
+            width: 100%;
+            border-collapse: collapse;
+            table-layout: fixed;
+            font-size: 0.76rem;
+            color: #0f172a;
+        }}
+        .subtotal-table th {{
+            background: #f1f5f9;
+            color: #334155;
+            font-weight: 800;
+            padding: 6px 3px;
+            text-align: center;
+            border-bottom: 2px solid #cbd5e1;
+            line-height: 1.25;
+            word-break: keep-all;
+        }}
+        .subtotal-table td {{
+            padding: 7px 3px;
+            text-align: center;
+            border-bottom: 1px solid #e2e8f0;
+            vertical-align: middle;
+            line-height: 1.3;
+            word-break: break-word;
+        }}
+        .subtotal-table tr.tot-row td {{
+            background: #eff6ff;
+            border-top: 2px solid #93c5fd;
+            border-bottom: none;
+            font-weight: 800;
+        }}
+        .sub-cap {{
+            display: block;
+            font-size: 0.67rem;
+            color: #64748b;
+            font-weight: 600;
+            margin-top: 1px;
+        }}
+
         /* 상단 앱 배너 */
         .app-hero {{
             background: linear-gradient(135deg, #0f172a 0%, #1d4ed8 100%);
@@ -504,22 +620,21 @@ last_sync_at = db.get_setting("last_sync_at", "")
 last_sync_dir = db.get_setting("last_sync_dir", "")
 
 sync_badge_txt = (
-    f"☁️ 시트 연동됨 · {last_sync_at[5:16]}" if (active_script_url and last_sync_at)
-    else ("☁️ 시트 URL 연결됨" if active_script_url else "💾 로컬 모드 (시트 미연결)")
+    f"☁️ 구글 시트 연동됨 · {last_sync_at[5:16]}" if (active_script_url and last_sync_at)
+    else ("☁️ 구글 시트 URL 연결됨" if active_script_url else "💾 내장 DB 사용중 (시트 미연결)")
 )
 
 st.markdown(
-    f"""
-    <div class="app-hero">
-        <div class="app-hero-top">
-            <div class="app-hero-title">🏢 회기동 39가구 임대관리 Pro</div>
-            <span class="sync-chip">{html_lib.escape(sync_badge_txt)}</span>
-        </div>
-        <div class="app-hero-sub">
-            {sel_year}년 {sel_month}월 기준 · 완납 {metrics['paid_count']}호 ({db.format_manwon(metrics['paid_total'])}) / 예상 {db.format_manwon(metrics['expected_total'])}
-        </div>
-    </div>
-    """,
+    f'<div class="app-hero">'
+    f'<div class="app-hero-top">'
+    f'<div class="app-hero-title">🏢 회기동 39가구 임대관리 Pro</div>'
+    f'<span class="sync-chip">{html_lib.escape(sync_badge_txt)}</span>'
+    f'</div>'
+    f'<div class="app-hero-sub">'
+    f'{sel_year}년 {sel_month}월 기준 · 총 보증금 {db.format_eok(metrics["total_deposit"])} · '
+    f'완납 {metrics["paid_count"]}호 ({db.format_manwon(metrics["paid_total"])}) / 대상 {db.format_manwon(metrics["expected_total"])}'
+    f'</div>'
+    f'</div>',
     unsafe_allow_html=True,
 )
 
@@ -547,9 +662,12 @@ with top_c2:
         st.session_state["sel_month"] = int(new_month)
         st.rerun()
 with top_c3:
-    if st.button("⬆️ 시트 저장", use_container_width=True, help="현재 데이터를 구글 시트에 백업 저장합니다"):
+    if st.button("⬆️ 시트 저장", use_container_width=True, help="현재 데이터를 내 구글 시트에 백업 저장합니다"):
         if not active_script_url:
-            st.warning("먼저 [⚙️ 설정/연동 안내] 탭에서 구글 Apps Script 웹앱 URL을 연결해 주세요.")
+            st.warning(
+                "아직 구글 시트가 연결되지 않아 현재는 앱 내장 DB(로컬)로 저장되고 있습니다. "
+                "구글 시트 연동을 쓰시려면 아래 [⚙️ 설정/연동 안내] 탭에서 3단계 안내대로 웹앱 URL을 1회만 등록해 주세요."
+            )
         else:
             with st.spinner("구글 시트로 저장 중..."):
                 ok, msg = sync_mod.push_to_google_sheet(active_script_url, sel_year, sel_month)
@@ -559,9 +677,12 @@ with top_c3:
             else:
                 st.error(msg)
 with top_c4:
-    if st.button("⬇️ 시트 불러오기", use_container_width=True, help="구글 시트에서 최신 데이터를 불러옵니다"):
+    if st.button("⬇️ 시트 불러오기", use_container_width=True, help="내 구글 시트에서 최신 데이터를 불러옵니다"):
         if not active_script_url:
-            st.warning("먼저 [⚙️ 설정/연동 안내] 탭에서 구글 Apps Script 웹앱 URL을 연결해 주세요.")
+            st.warning(
+                "아직 구글 시트가 연결되지 않아 불러올 시트 주소가 없습니다. "
+                "아래 [⚙️ 설정/연동 안내] 탭에서 Google Apps Script 웹앱 URL을 1회 등록하시면 시트 저장·불러오기가 바로 작동합니다."
+            )
         else:
             with st.spinner("구글 시트에서 불러오는 중..."):
                 ok, msg = sync_mod.pull_from_google_sheet(active_script_url, sel_year, sel_month)
@@ -582,38 +703,97 @@ tab_main, tab_repairs, tab_cal, tab_law, tab_settings = st.tabs(
 # TAB 1: 핵심 요약 대시보드 4종 + 즉시 필터 + 호실 카드형 관리
 # ------------------------------------------------------------------------------
 with tab_main:
-    # 1) 핵심 요약 카드 4개 (스마트폰 2x2 / PC 4x1)
+    # 1) 원래 화면 핵심 복원: 전체 보증금 · 임대료 · 관리비 · A동/B동 동별 요약 및 전체 합계 표
+    dong_rows = db.compute_dong_subtotals(units)
+    tr_html_parts = []
+    for dr in dong_rows:
+        row_cls = ' class="tot-row"' if dr["is_total"] else ""
+        dep_color = "#0a58ca" if dr["is_total"] else "#1d4ed8"
+        unp_color = "#dc2626" if dr["total_unpaid"] > 0 else "#334155"
+        tr_html_parts.append(
+            f"<tr{row_cls}>"
+            f"<td><b>{html_lib.escape(dr['label'])}</b><span class='sub-cap'>({dr['total_count']}세대)</span></td>"
+            f"<td><b style='color:{dep_color};'>{db.format_eok(dr['deposit'])}</b><span class='sub-cap'>{db.format_won(dr['deposit'])}</span></td>"
+            f"<td><b>{db.format_man_short(dr['total_target'])}</b><span class='sub-cap'>월{db.format_man_short(dr['rent'])}/관{db.format_man_short(dr['maint'])}</span></td>"
+            f"<td style='color:#15803d; font-weight:800;'>{db.format_man_short(dr['total_collected'])}</td>"
+            f"<td style='color:{unp_color}; font-weight:800;'>{db.format_man_short(dr['total_unpaid'])}</td>"
+            f"<td><b>{dr['unpaid_count']}/{dr['total_count']}</b></td>"
+            f"<td><b>{dr['rate']}%</b></td>"
+            f"</tr>"
+        )
+    subtotal_html = (
+        '<div class="subtotal-card">'
+        f'<div class="subtotal-header">'
+        f'<span>📊 동별 요약 및 전체 합계 (A동 · B동 · 전체)</span>'
+        f'<span style="font-size:0.78rem; color:#1d4ed8;">{sel_year}년 {sel_month}월 기준</span>'
+        f'</div>'
+        '<div class="fin-strip">'
+        f'<div class="fin-box" style="--fin-color:#1d4ed8;">'
+        f'<div class="fin-k">💰 총 보증금 합계</div>'
+        f'<div class="fin-v" style="color:#1d4ed8;">{db.format_eok(metrics["total_deposit"])}</div>'
+        f'<div class="fin-sub">{db.format_won(metrics["total_deposit"])}</div>'
+        f'</div>'
+        f'<div class="fin-box" style="--fin-color:#7c3aed;">'
+        f'<div class="fin-k">🏢 월 임대료(월세) 합계</div>'
+        f'<div class="fin-v">{db.format_manwon(metrics["total_rent"])}</div>'
+        f'<div class="fin-sub">{db.format_won(metrics["total_rent"])}</div>'
+        f'</div>'
+        f'<div class="fin-box" style="--fin-color:#0284c7;">'
+        f'<div class="fin-k">🧾 월 관리비 합계</div>'
+        f'<div class="fin-v">{db.format_manwon(metrics["total_maint"])}</div>'
+        f'<div class="fin-sub">임대료+관리비 {db.format_manwon(metrics["expected_total"])}</div>'
+        f'</div>'
+        f'<div class="fin-box" style="--fin-color:#16a34a;">'
+        f'<div class="fin-k">✅ {sel_month}월 수납 완료</div>'
+        f'<div class="fin-v" style="color:#15803d;">{db.format_manwon(metrics["paid_total"])}</div>'
+        f'<div class="fin-sub">수납율 {metrics["collection_rate"]}% ({metrics["paid_count"]}/{metrics["occupied_count"]}호)</div>'
+        f'</div>'
+        '</div>'
+        '<table class="subtotal-table">'
+        '<colgroup>'
+        '<col style="width:15%;" /><col style="width:23%;" /><col style="width:20%;" />'
+        '<col style="width:11%;" /><col style="width:11%;" /><col style="width:10%;" /><col style="width:10%;" />'
+        '</colgroup>'
+        '<thead><tr>'
+        '<th>구분</th><th>총 보증금</th><th>대상액<br/>(월세/관리비)</th>'
+        '<th>수납액</th><th>미납액</th><th>미납<br/>세대</th><th>수납율</th>'
+        '</tr></thead>'
+        f'<tbody>{"".join(tr_html_parts)}</tbody>'
+        '</table>'
+        '</div>'
+    )
+    st.markdown(subtotal_html, unsafe_allow_html=True)
+
+    # 2) 핵심 관리 요약 카드 4개 (스마트폰 2x2 / PC 4x1)
     unpaid_accent = "#dc2626" if metrics["unpaid_count"] > 0 else "#16a34a"
     exp_accent = "#ea580c" if metrics["expiring_2m_count"] > 0 else "#0284c7"
     rep_accent = "#d97706" if metrics["unreported_count"] > 0 else "#16a34a"
 
-    st.markdown(
-        f"""
-        <div class="kpi-grid">
-            <div class="kpi-card" style="--accent:#2563eb;">
-                <div class="kpi-label">🏠 입주 현황</div>
-                <div class="kpi-value">{metrics['occupied_count']} / {metrics['total_count']}호</div>
-                <div class="kpi-sub">입주율 {metrics['occupancy_rate']}% · 공실 {metrics['vacant_count']}호</div>
-            </div>
-            <div class="kpi-card" style="--accent:{unpaid_accent};">
-                <div class="kpi-label">💳 당월 미납 호실</div>
-                <div class="kpi-value" style="color:{unpaid_accent};">{metrics['unpaid_count']}호</div>
-                <div class="kpi-sub">미납 {db.format_manwon(metrics['unpaid_total'])} · 완납 {metrics['paid_count']}호</div>
-            </div>
-            <div class="kpi-card" style="--accent:{exp_accent};">
-                <div class="kpi-label">⏰ 2개월 이내 만기</div>
-                <div class="kpi-value" style="color:{exp_accent};">{metrics['expiring_2m_count']}호</div>
-                <div class="kpi-sub">60일 내 도래 · 만료경과 {metrics['expired_count']}호</div>
-            </div>
-            <div class="kpi-card" style="--accent:{rep_accent};">
-                <div class="kpi-label">📋 임대차신고 미완료</div>
-                <div class="kpi-value" style="color:{rep_accent};">{metrics['unreported_count']}호</div>
-                <div class="kpi-sub">입주 {metrics['occupied_count']}호 중 미신고</div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    kpi_html = (
+        '<div class="kpi-grid">'
+        '<div class="kpi-card" style="--accent:#2563eb;">'
+        '<div class="kpi-label">🏠 입주 현황</div>'
+        f'<div class="kpi-value">{metrics["occupied_count"]} / {metrics["total_count"]}호</div>'
+        f'<div class="kpi-sub">입주율 {metrics["occupancy_rate"]}% · 공실 {metrics["vacant_count"]}호</div>'
+        '</div>'
+        f'<div class="kpi-card" style="--accent:{unpaid_accent};">'
+        '<div class="kpi-label">💳 당월 미납 호실</div>'
+        f'<div class="kpi-value" style="color:{unpaid_accent};">{metrics["unpaid_count"]}호</div>'
+        f'<div class="kpi-sub">미납 {db.format_manwon(metrics["unpaid_total"])} · 완납 {metrics["paid_count"]}호</div>'
+        '</div>'
+        f'<div class="kpi-card" style="--accent:{exp_accent};">'
+        '<div class="kpi-label">⏰ 2개월 이내 만기</div>'
+        f'<div class="kpi-value" style="color:{exp_accent};">{metrics["expiring_2m_count"]}호</div>'
+        f'<div class="kpi-sub">60일 내 도래 · 만료경과 {metrics["expired_count"]}호</div>'
+        '</div>'
+        f'<div class="kpi-card" style="--accent:{rep_accent};">'
+        '<div class="kpi-label">📋 임대차신고 미완료</div>'
+        f'<div class="kpi-value" style="color:{rep_accent};">{metrics["unreported_count"]}호</div>'
+        f'<div class="kpi-sub">입주 {metrics["occupied_count"]}호 중 미신고</div>'
+        '</div>'
+        '</div>'
     )
+    st.markdown(kpi_html, unsafe_allow_html=True)
 
     # 2) 요약 카드 연동 원터치 필터 버튼
     filter_choices = [
@@ -643,24 +823,33 @@ with tab_main:
                 st.session_state["unit_filter"] = fkey
                 st.rerun()
 
-    # 3) 동 선택 + 빠른 검색
-    s_c1, s_c2 = st.columns([1, 2])
-    with s_c1:
-        dong_opts = ["전체"] + sorted({u["dong"] for u in units})
-        if st.session_state["dong_filter"] not in dong_opts:
-            st.session_state["dong_filter"] = "전체"
-        st.session_state["dong_filter"] = st.selectbox(
-            "동 필터",
-            dong_opts,
-            index=dong_opts.index(st.session_state["dong_filter"]),
-            label_visibility="collapsed",
-        )
-    with s_c2:
-        search_q = st.text_input(
-            "호실·임차인 검색",
-            placeholder="호실(예: 201), 임차인명, 연락처, 비고 검색...",
-            label_visibility="collapsed",
-        ).strip()
+    # 3) 동별 원터치 필터 (전체 / A동 / B동) + 빠른 검색
+    dong_counts = {"전체": len(units)}
+    for u in units:
+        dong_counts[u["dong"]] = dong_counts.get(u["dong"], 0) + 1
+    dong_opts = ["전체"] + sorted({u["dong"] for u in units})
+    if st.session_state["dong_filter"] not in dong_opts:
+        st.session_state["dong_filter"] = "전체"
+
+    d_cols = st.columns(len(dong_opts))
+    for i, d_opt in enumerate(dong_opts):
+        icon = "🏢 " if d_opt == "B동" else ("🏠 " if d_opt == "A동" else "🏘️ ")
+        is_d_sel = st.session_state["dong_filter"] == d_opt
+        with d_cols[i]:
+            if st.button(
+                f"{icon}{d_opt} ({dong_counts.get(d_opt, 0)})",
+                key=f"dong_btn_{d_opt}",
+                type="primary" if is_d_sel else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state["dong_filter"] = d_opt
+                st.rerun()
+
+    search_q = st.text_input(
+        "호실·임차인 검색",
+        placeholder="🔍 호실(예: 201), 임차인명, 연락처, 비고 검색...",
+        label_visibility="collapsed",
+    ).strip()
 
     # 필터 적용
     filtered_units: List[Dict[str, Any]] = []

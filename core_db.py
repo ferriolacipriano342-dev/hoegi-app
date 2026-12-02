@@ -366,6 +366,10 @@ def compute_dashboard_metrics(units: List[Dict[str, Any]]) -> Dict[str, Any]:
     expected_total = sum(u["total_bill"] for u in occupied)
     paid_total = sum(u["total_bill"] for u in paid)
     unpaid_total = sum(u["total_bill"] for u in unpaid)
+    total_deposit = sum(parse_int_safe(u["deposit"]) for u in occupied)
+    total_rent = sum(parse_int_safe(u["rent"]) for u in occupied)
+    total_maint = sum(parse_int_safe(u["maintenance_fee"]) for u in occupied)
+    collection_rate = round((paid_total / expected_total * 100), 1) if expected_total else 0.0
 
     return {
         "total_count": total,
@@ -374,13 +378,69 @@ def compute_dashboard_metrics(units: List[Dict[str, Any]]) -> Dict[str, Any]:
         "occupancy_rate": round((len(occupied) / total * 100), 1) if total else 0.0,
         "paid_count": len(paid),
         "unpaid_count": len(unpaid),
+        "total_deposit": total_deposit,
+        "total_rent": total_rent,
+        "total_maint": total_maint,
         "expected_total": expected_total,
         "paid_total": paid_total,
         "unpaid_total": unpaid_total,
+        "collection_rate": collection_rate,
         "expiring_2m_count": len(expiring_2m),
         "expired_count": len(expired_only),
         "unreported_count": len(unreported),
     }
+
+
+def format_eok(amount: int) -> str:
+    val = parse_int_safe(amount)
+    if val >= 100000000:
+        return f"{val / 100000000:.2f}억원"
+    return format_manwon(val)
+
+
+def format_man_short(amount: int) -> str:
+    val = parse_int_safe(amount)
+    if val == 0:
+        return "0만"
+    if val >= 10000:
+        return f"{round(val / 10000):,}만"
+    return f"{val:,}원"
+
+
+def compute_dong_subtotals(units: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _calc(label: str, subset: List[Dict[str, Any]], is_total: bool = False) -> Dict[str, Any]:
+        occ = [u for u in subset if not u["is_vacant"]]
+        dep = sum(parse_int_safe(u["deposit"]) for u in occ)
+        rent = sum(parse_int_safe(u["rent"]) for u in occ)
+        maint = sum(parse_int_safe(u["maintenance_fee"]) for u in occ)
+        tgt = rent + maint
+        coll = sum(u["total_bill"] for u in occ if u["is_paid"])
+        unp = tgt - coll
+        unp_cnt = sum(1 for u in occ if u["is_unpaid"])
+        tot_cnt = len(subset)
+        rate = round((coll / tgt * 100), 1) if tgt > 0 else 0.0
+        return {
+            "label": label,
+            "is_total": is_total,
+            "total_count": tot_cnt,
+            "occupied_count": len(occ),
+            "deposit": dep,
+            "rent": rent,
+            "maint": maint,
+            "total_target": tgt,
+            "total_collected": coll,
+            "total_unpaid": unp,
+            "unpaid_count": unp_cnt,
+            "rate": rate,
+        }
+
+    dongs = sorted({u["dong"] for u in units})
+    rows = []
+    for d in dongs:
+        icon = "🏠" if d == "A동" else "🏢"
+        rows.append(_calc(f"{icon} {d}", [u for u in units if u["dong"] == d], is_total=False))
+    rows.append(_calc("⭐ 합계", units, is_total=True))
+    return rows
 
 
 # ==============================================================================
