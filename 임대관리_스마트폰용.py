@@ -143,8 +143,8 @@ st.markdown(
     <style>
         /* 전역 고선명 한국어 타이포그래피 (Pretendard) & 손가락 확대·축소 허용 */
         html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"], .main {{
-            background-color: #eef2f7 !important;
-            color: #0b1220 !important;
+            background-color: #f5f6f8 !important;
+            color: #111827 !important;
             font-family: 'Pretendard Variable', 'Pretendard', -apple-system, BlinkMacSystemFont, 'Malgun Gothic', sans-serif !important;
             font-size: {BASE_FONT_PX}px;
             color-scheme: light !important;
@@ -279,17 +279,22 @@ st.markdown(
         .stButton button[kind="primary"],
         .stDownloadButton button[data-testid="stBaseButton-primary"],
         .stDownloadButton button[kind="primary"] {{
-            background-color: #0f2347 !important;
-            color: #ffffff !important;
-            border: 1.5px solid #0f2347 !important;
-            box-shadow: 0 3px 8px rgba(15, 35, 71, 0.24) !important;
+            background-color: #e0ebff !important;
+            color: #1e3a8a !important;
+            border: 1.5px solid #93b4f8 !important;
+            box-shadow: 0 2px 6px rgba(59, 130, 246, 0.14) !important;
+        }}
+        .stButton button[data-testid="stBaseButton-primary"]:hover,
+        .stDownloadButton button[data-testid="stBaseButton-primary"]:hover {{
+            background-color: #cfe0ff !important;
+            border-color: #6090f0 !important;
         }}
         .stButton button[data-testid="stBaseButton-primary"] p,
         .stButton button[kind="primary"] p,
         .stDownloadButton button[data-testid="stBaseButton-primary"] p,
         .stDownloadButton button[kind="primary"] p {{
-            color: #ffffff !important;
-            font-weight: 700 !important;
+            color: #1e3a8a !important;
+            font-weight: 800 !important;
         }}
         .stButton button[data-testid="stBaseButton-secondary"] p,
         .stButton button[kind="secondary"] p,
@@ -339,90 +344,63 @@ st.markdown(
         }}
 
         /* ==============================================================
-           고급 중앙 배치 타이틀 헤더 (프레스티지 네이비 & 샴페인 골드)
+           고급 중앙 배치 타이틀 (유일한 딥 네이비 포인트 · 제목/설명 무조건 1줄)
            ============================================================== */
         .app-hero {{
-            background: radial-gradient(circle at 50% 0%, #1e3a6d 0%, #0d1d3a 62%, #081226 100%);
+            background: radial-gradient(circle at 50% 0%, #1d3969 0%, #112447 64%, #0b1833 100%);
             color: #ffffff;
             border-radius: 18px;
-            padding: 22px 20px 18px 20px;
-            margin-bottom: 16px;
+            padding: 20px 18px 17px 18px;
+            margin-bottom: 15px;
             text-align: center;
-            border: 1px solid rgba(218, 185, 107, 0.45);
-            box-shadow: 0 10px 28px rgba(8, 18, 38, 0.22);
+            border: 1px solid rgba(222, 193, 120, 0.42);
+            box-shadow: 0 8px 24px rgba(11, 24, 51, 0.18);
             position: relative;
             overflow: hidden;
         }}
         .app-hero::after {{
             content: "";
             position: absolute;
-            bottom: 0; left: 18%; right: 18%;
+            bottom: 0; left: 22%; right: 22%;
             height: 2px;
-            background: linear-gradient(90deg, transparent, #e2c275, transparent);
-        }}
-        .app-hero-eyebrow {{
-            font-size: 0.72rem;
-            font-weight: 700;
-            letter-spacing: 0.2em;
-            color: #e8cd87 !important;
-            text-transform: uppercase;
-            margin-bottom: 6px;
+            background: linear-gradient(90deg, transparent, #e5c982, transparent);
         }}
         .app-hero-title,
-        [data-testid="stMarkdownContainer"] .app-hero-title,
-        [data-testid="stMarkdownContainer"] .app-hero h1 {{
+        [data-testid="stMarkdownContainer"] .app-hero-title {{
             font-family: 'Noto Serif KR', 'Pretendard Variable', serif !important;
-            font-size: 1.85rem !important;
+            font-size: clamp(1.22rem, 4.3vw, 1.85rem) !important;
             font-weight: 900 !important;
             letter-spacing: -0.02em !important;
             color: #ffffff !important;
             line-height: 1.25 !important;
             margin: 0 !important;
-            text-shadow: 0 2px 12px rgba(0, 0, 0, 0.35) !important;
+            white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+            text-shadow: 0 2px 10px rgba(0, 0, 0, 0.28) !important;
+        }}
+        .app-hero-subline {{
+            margin-top: 8px;
+            font-size: clamp(0.73rem, 2.5vw, 0.9rem) !important;
+            font-weight: 600 !important;
+            color: #e6eefc !important;
+            letter-spacing: -0.01em;
+            white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+        }}
+        .app-hero-subline .hero-gold {{
+            color: #f3d996 !important;
+            font-weight: 800 !important;
         }}
         @media (max-width: 640px) {{
             .app-hero {{
-                padding: 16px 12px 14px 12px;
+                padding: 15px 12px 13px 12px;
             }}
-            .app-hero-title {{
-                font-size: 1.34rem;
-            }}
-        }}
-        .app-hero-meta {{
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 8px;
-            margin-top: 11px;
-        }}
-        .hero-badge {{
-            display: inline-flex;
-            align-items: center;
-            gap: 5px;
-            padding: 4px 12px;
-            border-radius: 999px;
-            font-size: 0.8rem;
-            font-weight: 700;
-            background: rgba(255, 255, 255, 0.13);
-            color: #ffffff !important;
-            border: 1px solid rgba(255, 255, 255, 0.24);
-            white-space: nowrap;
-        }}
-        .hero-badge-gold {{
-            background: rgba(226, 194, 117, 0.18);
-            border-color: rgba(232, 205, 135, 0.5);
-            color: #f6e2ab !important;
-        }}
-        .app-hero-hint {{
-            font-size: 0.76rem;
-            color: rgba(255, 255, 255, 0.8) !important;
-            margin-top: 8px;
-            font-weight: 500;
         }}
 
         /* ==============================================================
-           모던 고대비 하위 메뉴 (5개 탭: React Aria [data-testid="stTab"] 완벽 대응)
+           모던 연한 파스텔 하위 메뉴 (네이비 없이 산뜻한 페리윙클·화이트 조화)
            ============================================================== */
         div[data-baseweb="tab-list"],
         [role="tablist"] {{
@@ -430,29 +408,29 @@ st.markdown(
             gap: 8px !important;
             flex-wrap: wrap !important;
             justify-content: center !important;
-            background: #dfe6f0 !important;
-            padding: 8px !important;
+            background: #eceff4 !important;
+            padding: 7px !important;
             border-radius: 15px !important;
-            border: 1.5px solid #cbd5e1 !important;
+            border: 1px solid #d8dee9 !important;
             margin-bottom: 16px !important;
             box-shadow: none !important;
         }}
         [role="tab"],
         [data-testid="stTab"] {{
             border-radius: 11px !important;
-            padding: 11px 16px !important;
-            min-height: 46px !important;
+            padding: 10px 16px !important;
+            min-height: 44px !important;
             height: auto !important;
-            font-weight: 800 !important;
-            font-size: 0.98rem !important;
+            font-weight: 700 !important;
+            font-size: 0.96rem !important;
             flex: 1 1 130px !important;
             display: flex !important;
             align-items: center !important;
             justify-content: center !important;
-            color: #0b1220 !important;
+            color: #1e293b !important;
             background: #ffffff !important;
-            border: 1.5px solid #cbd5e1 !important;
-            box-shadow: 0 2px 4px rgba(15, 23, 42, 0.08) !important;
+            border: 1.5px solid #dce2ec !important;
+            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05) !important;
             transition: all 0.16s ease !important;
             cursor: pointer !important;
         }}
@@ -460,30 +438,30 @@ st.markdown(
         [role="tab"] div,
         [role="tab"] span,
         [data-testid="stTab"] p {{
-            color: #0b1220 !important;
-            font-weight: 800 !important;
-            font-size: 0.98rem !important;
+            color: #1e293b !important;
+            font-weight: 700 !important;
+            font-size: 0.96rem !important;
             margin: 0 !important;
         }}
         [role="tab"]:hover,
         [data-testid="stTab"]:hover {{
-            background: #f1f5f9 !important;
-            border-color: #0f2347 !important;
+            background: #f5f7ff !important;
+            border-color: #a5b4fc !important;
         }}
         [role="tab"][aria-selected="true"],
         [data-testid="stTab"][aria-selected="true"],
         [data-testid="stTab"][data-selected="true"] {{
-            background: linear-gradient(135deg, #0f2347 0%, #1d3c74 100%) !important;
-            color: #ffffff !important;
-            border-color: #0f2347 !important;
-            box-shadow: 0 4px 12px rgba(15, 35, 71, 0.32) !important;
+            background: linear-gradient(135deg, #e0e7ff 0%, #dbeafe 100%) !important;
+            color: #1e3a8a !important;
+            border: 1.5px solid #818cf8 !important;
+            box-shadow: 0 3px 10px rgba(99, 102, 241, 0.16) !important;
         }}
         [role="tab"][aria-selected="true"] p,
         [role="tab"][aria-selected="true"] div,
         [role="tab"][aria-selected="true"] span,
         [data-testid="stTab"][aria-selected="true"] p,
         [data-testid="stTab"][data-selected="true"] p {{
-            color: #ffffff !important;
+            color: #1e3a8a !important;
             font-weight: 800 !important;
         }}
         div[data-baseweb="tab-highlight"],
@@ -497,24 +475,24 @@ st.markdown(
             [data-testid="stTab"] {{
                 flex: 1 1 44% !important;
                 padding: 9px 10px !important;
-                font-size: 0.9rem !important;
+                font-size: 0.88rem !important;
             }}
             [role="tab"] p,
             [data-testid="stTab"] p {{
-                font-size: 0.9rem !important;
+                font-size: 0.88rem !important;
             }}
         }}
 
         /* ==============================================================
-           동별 요약 및 전체 합계 (차분하고 선명한 통일 톤)
+           동별 요약 및 전체 합계 (연한 파스텔 4톤: 페리윙클·샌드·민트틸·세이지)
            ============================================================== */
         .subtotal-card {{
             background: #ffffff;
-            border: 1.5px solid #cbd5e1;
+            border: 1.5px solid #d8dee9;
             border-radius: 16px;
             padding: 16px 16px 14px 16px;
-            margin: 6px 0 16px 0;
-            box-shadow: 0 3px 10px rgba(15, 23, 42, 0.05);
+            margin: 4px 0 16px 0;
+            box-shadow: 0 3px 10px rgba(15, 23, 42, 0.04);
         }}
         .subtotal-header {{
             display: flex;
@@ -522,12 +500,12 @@ st.markdown(
             align-items: center;
             flex-wrap: wrap;
             gap: 8px;
-            font-size: 1.04rem;
+            font-size: 1.02rem;
             font-weight: 800;
-            color: #0b1220;
+            color: #111827;
             margin-bottom: 12px;
             padding-bottom: 9px;
-            border-bottom: 2px solid #e2e8f0;
+            border-bottom: 1.5px solid #e5e9f0;
         }}
         .fin-strip {{
             display: grid;
@@ -541,30 +519,27 @@ st.markdown(
             }}
         }}
         .fin-box {{
-            background: #f8fafc;
-            border: 1.5px solid #cbd5e1;
-            border-top: 3.5px solid #0f2347;
+            background: var(--fin-bg, #f4f6fb);
+            border: 1px solid var(--fin-bd, #dbe2ef);
+            border-top: 3.5px solid var(--fin-top, #6366f1);
             border-radius: 12px;
             padding: 10px 12px;
             min-width: 0;
         }}
-        .fin-box.fin-paid {{
-            border-top-color: #047857;
-        }}
         .fin-k {{
-            font-size: 0.82rem;
+            font-size: 0.81rem;
             font-weight: 700;
             color: #334155;
         }}
         .fin-v {{
             font-size: 1.2rem;
             font-weight: 900;
-            color: #0b1220;
+            color: #111827;
             margin-top: 3px;
             line-height: 1.2;
         }}
         .fin-sub {{
-            font-size: 0.78rem;
+            font-size: 0.77rem;
             font-weight: 600;
             color: #334155;
             margin-top: 3px;
@@ -574,7 +549,7 @@ st.markdown(
             border-collapse: collapse;
             table-layout: fixed;
             font-size: 0.82rem;
-            color: #0b1220;
+            color: #111827;
         }}
         @media (min-width: 900px) {{
             .subtotal-table {{
@@ -582,28 +557,29 @@ st.markdown(
             }}
         }}
         .subtotal-table th {{
-            background: #0f2347;
-            color: #ffffff;
+            background: #e9eff7;
+            color: #1e293b;
             font-weight: 800;
             padding: 9px 4px;
             text-align: center;
+            border-bottom: 2px solid #c7d4e6;
             line-height: 1.25;
         }}
-        .subtotal-table th:first-child {{ border-radius: 8px 0 0 0; }}
-        .subtotal-table th:last-child {{ border-radius: 0 8px 0 0; }}
+        .subtotal-table th:first-child {{ border-radius: 9px 0 0 0; }}
+        .subtotal-table th:last-child {{ border-radius: 0 9px 0 0; }}
         .subtotal-table td {{
             padding: 9px 4px;
             text-align: center;
-            border-bottom: 1px solid #cbd5e1;
+            border-bottom: 1px solid #e2e8f0;
             vertical-align: middle;
             line-height: 1.35;
             font-weight: 700;
-            color: #0b1220;
+            color: #111827;
             word-break: break-word;
         }}
         .subtotal-table tr.tot-row td {{
-            background: #eff4fb;
-            border-top: 2px solid #0f2347;
+            background: #faf6ed;
+            border-top: 1.5px solid #dfc896;
             border-bottom: none;
             font-weight: 900;
         }}
@@ -616,7 +592,7 @@ st.markdown(
         }}
 
         /* ==============================================================
-           핵심 관리 요약 카드 4개 (차분한 통일 스타일 · 뚜렷한 숫자)
+           핵심 관리 요약 카드 4개 (산뜻한 연파스텔 4컬러 하모니)
            ============================================================== */
         .kpi-grid {{
             display: grid;
@@ -630,12 +606,12 @@ st.markdown(
             }}
         }}
         .kpi-card {{
-            background: #ffffff;
+            background: var(--kpi-bg, #ffffff);
             border-radius: 14px;
             padding: 13px 14px;
-            border: 1.5px solid #cbd5e1;
-            border-left: 5px solid var(--accent, #0f2347);
-            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+            border: 1.5px solid var(--kpi-bd, #d8dee9);
+            border-left: 5px solid var(--accent, #4f46e5);
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
             min-width: 0;
         }}
         .kpi-label {{
@@ -647,7 +623,7 @@ st.markdown(
         .kpi-value {{
             font-size: 1.42rem;
             font-weight: 900;
-            color: #0b1220;
+            color: #111827;
             line-height: 1.2;
         }}
         .kpi-sub {{
@@ -903,24 +879,22 @@ with st.sidebar:
     )
 
 # ==============================================================================
-# 4. 고급 중앙 타이틀 헤더 (프레스티지 네이비 · 샴페인 골드 · 명조 세리프)
+# 4. 고급 중앙 타이틀 헤더 (제목 1줄 + 설명 1줄 · 유일한 딥 네이비 포인트)
 # ==============================================================================
-sync_badge_txt = (
-    f"☁️ 시트 연동됨 · {last_sync_at[5:16]}" if (active_script_url and last_sync_at)
-    else ("☁️ 구글 시트 연결됨" if active_script_url else "💾 내장 DB 모드")
+sync_short = (
+    f"☁️ 시트연동({last_sync_at[5:16]})" if (active_script_url and last_sync_at)
+    else ("☁️ 시트연결" if active_script_url else "💾 내장DB")
 )
 
 st.markdown(
     f'<div class="app-hero">'
-    f'<div class="app-hero-eyebrow">HOEGI-DONG ASSET MANAGEMENT · 39 UNITS</div>'
-    f'<div class="app-hero-title" style="color:#ffffff !important;">회기동 39가구 임대관리 시스템</div>'
-    f'<div class="app-hero-meta">'
-    f'<span class="hero-badge hero-badge-gold">📅 {sel_year}년 {sel_month}월 기준</span>'
-    f'<span class="hero-badge">💰 총 보증금 {db.format_eok(metrics["total_deposit"])}</span>'
-    f'<span class="hero-badge">✅ 완납 {metrics["paid_count"]}/{metrics["occupied_count"]}호 ({db.format_manwon(metrics["paid_total"])})</span>'
-    f'<span class="hero-badge">{html_lib.escape(sync_badge_txt)}</span>'
+    f'<div class="app-hero-title" style="color:#ffffff !important;">회기동 39가구 임대관리</div>'
+    f'<div class="app-hero-subline">'
+    f'<span class="hero-gold">{sel_year}년 {sel_month}월</span> · '
+    f'보증금 {db.format_eok(metrics["total_deposit"])} · '
+    f'완납 {metrics["paid_count"]}/{metrics["occupied_count"]}호 · '
+    f'{html_lib.escape(sync_short)}'
     f'</div>'
-    f'<div class="app-hero-hint">좌측 상단(>) 메뉴에서 기준 연·월 변경 및 구글 시트 저장·불러오기를 이용할 수 있습니다</div>'
     f'</div>',
     unsafe_allow_html=True,
 )
@@ -1124,27 +1098,27 @@ with tab_main:
         '<div class="subtotal-card">'
         f'<div class="subtotal-header">'
         f'<span>동별 요약 및 전체 합계 (A동 · B동 · 합계)</span>'
-        f'<span style="font-size:0.86rem; color:#0f2347; font-weight:800;">{sel_year}년 {sel_month}월 기준</span>'
+        f'<span style="font-size:0.86rem; color:#4f46e5; font-weight:800;">{sel_year}년 {sel_month}월 기준</span>'
         f'</div>'
         '<div class="fin-strip">'
-        '<div class="fin-box">'
+        '<div class="fin-box" style="--fin-bg:#f2f5ff; --fin-bd:#d4ddfc; --fin-top:#6366f1;">'
         '<div class="fin-k">총 보증금 합계</div>'
-        f'<div class="fin-v" style="color:#0f2347;">{db.format_eok(metrics["total_deposit"])}</div>'
+        f'<div class="fin-v" style="color:#3730a3;">{db.format_eok(metrics["total_deposit"])}</div>'
         f'<div class="fin-sub">{db.format_won(metrics["total_deposit"])}</div>'
         '</div>'
-        '<div class="fin-box">'
+        '<div class="fin-box" style="--fin-bg:#fdf7ee; --fin-bd:#f2dfc0; --fin-top:#d97706;">'
         '<div class="fin-k">월 임대료(월세) 합계</div>'
-        f'<div class="fin-v">{db.format_manwon(metrics["total_rent"])}</div>'
+        f'<div class="fin-v" style="color:#92400e;">{db.format_manwon(metrics["total_rent"])}</div>'
         f'<div class="fin-sub">{db.format_won(metrics["total_rent"])}</div>'
         '</div>'
-        '<div class="fin-box">'
+        '<div class="fin-box" style="--fin-bg:#eef9f8; --fin-bd:#c7eae6; --fin-top:#0d9488;">'
         '<div class="fin-k">월 관리비 합계</div>'
-        f'<div class="fin-v">{db.format_manwon(metrics["total_maint"])}</div>'
+        f'<div class="fin-v" style="color:#115e59;">{db.format_manwon(metrics["total_maint"])}</div>'
         f'<div class="fin-sub">임대료+관리비 {db.format_manwon(metrics["expected_total"])}</div>'
         '</div>'
-        '<div class="fin-box fin-paid">'
+        '<div class="fin-box" style="--fin-bg:#eefaf3; --fin-bd:#c6ecd6; --fin-top:#10b981;">'
         f'<div class="fin-k">{sel_month}월 수납 완료</div>'
-        f'<div class="fin-v" style="color:#047857;">{db.format_manwon(metrics["paid_total"])}</div>'
+        f'<div class="fin-v" style="color:#065f46;">{db.format_manwon(metrics["paid_total"])}</div>'
         f'<div class="fin-sub">수납율 {metrics["collection_rate"]}% ({metrics["paid_count"]}/{metrics["occupied_count"]}호)</div>'
         '</div>'
         '</div>'
@@ -1163,31 +1137,31 @@ with tab_main:
     )
     st.markdown(subtotal_html, unsafe_allow_html=True)
 
-    # 2) 핵심 관리 요약 카드 4개 (차분한 통일 톤 · 선명한 고대비)
-    unpaid_accent = "#b91c1c" if metrics["unpaid_count"] > 0 else "#047857"
-    exp_accent = "#b45309" if metrics["expiring_2m_count"] > 0 else "#0f2347"
-    rep_accent = "#0f2347"
+    # 2) 핵심 관리 요약 카드 4개 (산뜻한 연파스텔 4톤 하모니)
+    unpaid_accent = "#e11d48" if metrics["unpaid_count"] > 0 else "#10b981"
+    unpaid_bg = "#fff4f6" if metrics["unpaid_count"] > 0 else "#eefaf3"
+    unpaid_bd = "#fecdd3" if metrics["unpaid_count"] > 0 else "#c6ecd6"
 
     kpi_html = (
         '<div class="kpi-grid">'
-        '<div class="kpi-card" style="--accent:#0f2347;">'
+        '<div class="kpi-card" style="--kpi-bg:#f2f7ff; --kpi-bd:#cfe0fc; --accent:#3b82f6;">'
         '<div class="kpi-label">입주 현황</div>'
-        f'<div class="kpi-value">{metrics["occupied_count"]} / {metrics["total_count"]}호</div>'
+        f'<div class="kpi-value" style="color:#1e3a8a;">{metrics["occupied_count"]} / {metrics["total_count"]}호</div>'
         f'<div class="kpi-sub">입주율 {metrics["occupancy_rate"]}% · 공실 {metrics["vacant_count"]}호</div>'
         '</div>'
-        f'<div class="kpi-card" style="--accent:{unpaid_accent};">'
+        f'<div class="kpi-card" style="--kpi-bg:{unpaid_bg}; --kpi-bd:{unpaid_bd}; --accent:{unpaid_accent};">'
         '<div class="kpi-label">당월 미납 호실</div>'
         f'<div class="kpi-value" style="color:{unpaid_accent};">{metrics["unpaid_count"]}호</div>'
         f'<div class="kpi-sub">미납 {db.format_manwon(metrics["unpaid_total"])} · 완납 {metrics["paid_count"]}호</div>'
         '</div>'
-        f'<div class="kpi-card" style="--accent:{exp_accent};">'
+        '<div class="kpi-card" style="--kpi-bg:#fff8f0; --kpi-bd:#fed7aa; --accent:#ea580c;">'
         '<div class="kpi-label">2개월 이내 만기</div>'
-        f'<div class="kpi-value" style="color:{exp_accent};">{metrics["expiring_2m_count"]}호</div>'
+        f'<div class="kpi-value" style="color:#c2410c;">{metrics["expiring_2m_count"]}호</div>'
         f'<div class="kpi-sub">60일 내 · 만료경과 {metrics["expired_count"]}호</div>'
         '</div>'
-        f'<div class="kpi-card" style="--accent:{rep_accent};">'
+        '<div class="kpi-card" style="--kpi-bg:#f6f3ff; --kpi-bd:#ddd6fe; --accent:#7c3aed;">'
         '<div class="kpi-label">임대차신고 미완료</div>'
-        f'<div class="kpi-value" style="color:{rep_accent};">{metrics["unreported_count"]}호</div>'
+        f'<div class="kpi-value" style="color:#5b21b6;">{metrics["unreported_count"]}호</div>'
         f'<div class="kpi-sub">입주 {metrics["occupied_count"]}호 중 미신고</div>'
         '</div>'
         '</div>'
