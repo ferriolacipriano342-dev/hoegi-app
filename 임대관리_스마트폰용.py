@@ -1,5 +1,6 @@
 import datetime
 import html as html_lib
+import importlib
 import os
 import sys
 import urllib.parse
@@ -17,6 +18,10 @@ import core_db as db
 import core_law as law_mod
 import core_refs as refs_mod
 import core_sync as sync_mod
+
+# Streamlit Cloud 핫리로드 시 이전 core_sync 모듈 캐시로 인한 AttributeError 방지
+if getattr(sync_mod, "SYNC_VER", "") != "6.1":
+    sync_mod = importlib.reload(sync_mod)
 
 # ==============================================================================
 # 0. 페이지 설정 (데스크탑 와이드 자동 적응 · 모바일 사이드바 자동 접힘)
@@ -71,7 +76,7 @@ def get_active_apps_script_url() -> str:
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def load_primary_brokers_cached(script_url: str) -> List[Dict[str, str]]:
+def load_primary_brokers_cached(script_url: str, cache_ver: str = "6.1") -> List[Dict[str, str]]:
     return sync_mod.fetch_primary_brokers(script_url)
 
 
@@ -406,21 +411,24 @@ st.markdown(
         .stButton button[data-testid="stBaseButton-primary"],
         .stButton button[kind="primary"],
         .stDownloadButton button[data-testid="stBaseButton-primary"],
-        .stDownloadButton button[kind="primary"] {{
+        .stDownloadButton button[kind="primary"],
+        button[data-testid="stBaseButton-primaryFormSubmit"] {{
             background-color: #e0ebff !important;
             color: #1e3a8a !important;
             border: 1.5px solid #93b4f8 !important;
             box-shadow: 0 2px 6px rgba(59, 130, 246, 0.14) !important;
         }}
         .stButton button[data-testid="stBaseButton-primary"]:hover,
-        .stDownloadButton button[data-testid="stBaseButton-primary"]:hover {{
+        .stDownloadButton button[data-testid="stBaseButton-primary"]:hover,
+        button[data-testid="stBaseButton-primaryFormSubmit"]:hover {{
             background-color: #cfe0ff !important;
             border-color: #6090f0 !important;
         }}
         .stButton button[data-testid="stBaseButton-primary"] p,
         .stButton button[kind="primary"] p,
         .stDownloadButton button[data-testid="stBaseButton-primary"] p,
-        .stDownloadButton button[kind="primary"] p {{
+        .stDownloadButton button[kind="primary"] p,
+        button[data-testid="stBaseButton-primaryFormSubmit"] p {{
             color: #1e3a8a !important;
             font-weight: 800 !important;
         }}

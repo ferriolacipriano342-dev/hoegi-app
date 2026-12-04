@@ -9,9 +9,23 @@ import requests
 
 import core_db as db
 
+SYNC_VER = "6.1"
+
 DEFAULT_BROKER_FALLBACK_URL = (
     "https://new.land.naver.com/houses?ms=37.5906,127.0535,17&a=VL:DDDGG:JWJT:SGJT:HOJT&e=RETAIL"
 )
+
+
+def normalize_broker_url(raw_url: str) -> str:
+    """'new.land.naver.com/...'처럼 https://가 빠진 주소를 붙여넣어도 자동으로 https://를 보정합니다."""
+    u = str(raw_url or "").strip()
+    if not u:
+        return ""
+    if u.startswith(("http://", "https://")):
+        return u
+    if "." in u and " " not in u:
+        return "https://" + u.lstrip("/")
+    return u
 
 DEFAULT_PRIMARY_BROKERS: List[Dict[str, str]] = [
     {
@@ -897,10 +911,11 @@ def _build_primary_broker_list(raw_rows: List[Dict[str, Any]]) -> List[Dict[str,
 
         if raw_name:
             target["name"] = raw_name
-        target["raw_url"] = raw_url
+        norm_url = normalize_broker_url(raw_url)
+        target["raw_url"] = norm_url or raw_url
         # 시트에 저장된 개별 업소 URL을 우선 그대로 사용 (비어있거나 http 미시작 시에만 회기동 매물 폴백)
-        if raw_url.startswith(("http://", "https://")):
-            target["url"] = raw_url
+        if norm_url.startswith(("http://", "https://")):
+            target["url"] = norm_url
         else:
             target["url"] = DEFAULT_BROKER_FALLBACK_URL
         target["manager"] = mgr
@@ -959,10 +974,14 @@ def save_primary_broker_urls_to_sheet(
     url: str, broker_updates: List[Dict[str, str]]
 ) -> Tuple[bool, str]:
     """주력 중개업소 4곳의 개별 매물목록 URL을 로컬 DB 및 구글 시트 '중개업소' 탭에 즉시 저장합니다."""
+    cleaned_updates = [
+        {"short_name": item["short_name"], "url": normalize_broker_url(item.get("url", ""))}
+        for item in broker_updates
+    ]
     # 1. 로컬 SQLite 캐시 선반영 (기존 담당자/연락처/메모 유지)
     existing = db.list_brokers_local()
     if existing:
-        by_kw = {item["short_name"]: item["url"].strip() for item in broker_updates}
+        by_kw = {item["short_name"]: item["url"] for item in cleaned_updates}
         merged = []
         matched_kws = set()
         for row in existing:
@@ -973,7 +992,7 @@ def save_primary_broker_urls_to_sheet(
                     matched_kws.add(kw)
                     break
             merged.append(r_copy)
-        for item in broker_updates:
+        for item in cleaned_updates:
             if item["short_name"] not in matched_kws:
                 merged.append(
                     {
@@ -981,7 +1000,7 @@ def save_primary_broker_urls_to_sheet(
                         "category": "주력",
                         "manager": "",
                         "phone": "",
-                        "url": item["url"].strip(),
+                        "url": item["url"],
                         "note": "",
                     }
                 )
@@ -994,10 +1013,10 @@ def save_primary_broker_urls_to_sheet(
                     "category": "주력",
                     "manager": "",
                     "phone": "",
-                    "url": item["url"].strip(),
+                    "url": item["url"],
                     "note": "",
                 }
-                for item in broker_updates
+                for item in cleaned_updates
             ]
         )
 
@@ -1008,10 +1027,7 @@ def save_primary_broker_urls_to_sheet(
 
     payload = {
         "action": "update_brokers",
-        "broker_urls": [
-            {"short_name": item["short_name"], "url": item["url"].strip()}
-            for item in broker_updates
-        ],
+        "broker_urls": cleaned_updates,
     }
     try:
         resp = requests.post(
