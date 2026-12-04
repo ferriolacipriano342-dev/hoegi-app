@@ -9,45 +9,53 @@ import requests
 
 import core_db as db
 
+DEFAULT_BROKER_FALLBACK_URL = (
+    "https://new.land.naver.com/houses?ms=37.5906,127.0535,17&a=VL:DDDGG:JWJT:SGJT:HOJT&e=RETAIL"
+)
+
 DEFAULT_PRIMARY_BROKERS: List[Dict[str, str]] = [
     {
         "short_name": "소망",
-        "label": "🏠 소망",
-        "name": "소망공인중개사",
+        "label": "소망",
+        "name": "소망",
         "category": "주력",
         "manager": "",
         "phone": "",
-        "url": "https://map.naver.com/p/search/" + urllib.parse.quote("회기동 소망공인중개사"),
+        "url": DEFAULT_BROKER_FALLBACK_URL,
+        "raw_url": "",
         "note": "",
     },
     {
         "short_name": "경희대",
-        "label": "🏠 경희대",
-        "name": "경희대공인중개사",
+        "label": "경희대",
+        "name": "경희대",
         "category": "주력",
         "manager": "",
         "phone": "",
-        "url": "https://map.naver.com/p/search/" + urllib.parse.quote("회기동 경희대공인중개사"),
+        "url": DEFAULT_BROKER_FALLBACK_URL,
+        "raw_url": "",
         "note": "",
     },
     {
         "short_name": "루비",
-        "label": "🏠 루비",
-        "name": "루비공인중개사",
+        "label": "루비",
+        "name": "루비",
         "category": "주력",
         "manager": "",
         "phone": "",
-        "url": "https://map.naver.com/p/search/" + urllib.parse.quote("회기동 루비공인중개사"),
+        "url": DEFAULT_BROKER_FALLBACK_URL,
+        "raw_url": "",
         "note": "",
     },
     {
         "short_name": "브라운홈즈",
-        "label": "🏠 브라운홈즈",
-        "name": "브라운홈즈공인중개사",
+        "label": "브라운홈즈",
+        "name": "브라운홈즈",
         "category": "주력",
         "manager": "",
         "phone": "",
-        "url": "https://map.naver.com/p/search/" + urllib.parse.quote("회기동 브라운홈즈"),
+        "url": DEFAULT_BROKER_FALLBACK_URL,
+        "raw_url": "",
         "note": "",
     },
 ]
@@ -372,6 +380,30 @@ function writeMonthlyMatrixSheet(ss, matrixInfo) {
   return ordered.length;
 }
 
+function ensureBrokersSheet(ss) {
+  let sh = ss.getSheetByName(SHEET_BROKERS);
+  if (sh) return sh;
+  sh = ss.insertSheet(SHEET_BROKERS);
+  const headers = ["업소명", "구분", "담당자", "연락처", "바로가기URL", "메모"];
+  const defaults = [
+    ["소망", "주력", "", "", "https://map.naver.com/p/search/%ED%9A%8C%EA%B8%B0%EB%8F%99%20%EC%86%8C%EB%A7%9D%EA%B3%B5%EC%9D%B8%EC%A4%91%EA%B0%9C%EC%82%AC", "회기동 주력 중개업소"],
+    ["경희대", "주력", "", "", "https://map.naver.com/p/search/%ED%9A%8C%EA%B8%B0%EB%8F%99%20%EA%B2%BD%ED%9D%AC%EB%8C%80%EA%B3%B5%EC%9D%B8%EC%A4%91%EA%B0%9C%EC%82%AC", "회기동 주력 중개업소"],
+    ["루비", "주력", "", "", "https://map.naver.com/p/search/%ED%9A%8C%EA%B8%B0%EB%8F%99%20%EB%A3%A8%EB%B9%84%EA%B3%B5%EC%9D%B8%EC%A4%91%EA%B0%9C%EC%82%AC", "회기동 주력 중개업소"],
+    ["브라운홈즈", "주력", "", "", "https://map.naver.com/p/search/%ED%9A%8C%EA%B8%B0%EB%8F%99%20%EB%B8%8C%EB%9D%BC%EC%9A%B4%ED%99%88%EC%A6%88", "회기동 주력 중개업소"]
+  ];
+  sh.getRange(1, 1, 1, headers.length)
+    .setValues([headers])
+    .setBackground("#e9eff7")
+    .setFontColor("#1e293b")
+    .setFontWeight("bold")
+    .setHorizontalAlignment("center");
+  sh.getRange(2, 4, defaults.length, 1).setNumberFormat("@");
+  sh.getRange(2, 1, defaults.length, headers.length).setValues(defaults);
+  sh.setFrozenRows(1);
+  sh.autoResizeColumns(1, headers.length);
+  return sh;
+}
+
 function doGet(e) {
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -389,6 +421,7 @@ function doGet(e) {
     }
 
     if (action === "brokers") {
+      ensureBrokersSheet(ss);
       const brokersOnly = readSheetObjects(ss, SHEET_BROKERS);
       return jsonOut({
         ok: true,
@@ -398,6 +431,7 @@ function doGet(e) {
       });
     }
 
+    ensureBrokersSheet(ss);
     const contracts = readSheetObjects(ss, SHEET_CONTRACTS);
     const payments  = readSheetObjects(ss, SHEET_PAYMENTS);
     const repairs   = readSheetObjects(ss, SHEET_REPAIRS);
@@ -422,12 +456,68 @@ function doGet(e) {
   }
 }
 
+function updateBrokerUrlsInSheet(ss, updates) {
+  const sh = ensureBrokersSheet(ss);
+  const lastRow = sh.getLastRow();
+  const lastCol = sh.getLastColumn();
+  if (lastRow < 1 || lastCol < 1) return 0;
+
+  const values = sh.getRange(1, 1, lastRow, lastCol).getValues();
+  const headers = values[0].map(h => String(h || "").trim());
+  const nameCol = headers.indexOf("업소명");
+  const catCol  = headers.indexOf("구분");
+  const urlCol  = headers.indexOf("바로가기URL");
+  if (nameCol < 0 || urlCol < 0) return 0;
+
+  let updated = 0;
+  for (let u = 0; u < updates.length; u++) {
+    const item = updates[u] || {};
+    const targetName = String(item.short_name || item.name || "").trim();
+    const newUrl = String(item.url || "").trim();
+    if (!targetName) continue;
+
+    let foundRow = -1;
+    for (let r = 1; r < values.length; r++) {
+      const rName = String(values[r][nameCol] || "").trim();
+      const rCat  = catCol >= 0 ? String(values[r][catCol] || "").trim() : "주력";
+      if (rName.indexOf(targetName) >= 0 && (!catCol || rCat === "주력" || rCat === "")) {
+        foundRow = r + 1;
+        break;
+      }
+    }
+    if (foundRow > 0) {
+      sh.getRange(foundRow, urlCol + 1).setValue(newUrl);
+      updated++;
+    } else {
+      const newRow = new Array(headers.length).fill("");
+      newRow[nameCol] = targetName;
+      if (catCol >= 0) newRow[catCol] = "주력";
+      newRow[urlCol] = newUrl;
+      sh.appendRow(newRow);
+      updated++;
+    }
+  }
+  return updated;
+}
+
 function doPost(e) {
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : "{}";
     const payload = JSON.parse(raw);
     const nowStr = Utilities.formatDate(new Date(), "Asia/Seoul", "yyyy-MM-dd HH:mm:ss");
+
+    if (payload.action === "update_brokers" && Array.isArray(payload.broker_urls)) {
+      const updatedCnt = updateBrokerUrlsInSheet(ss, payload.broker_urls);
+      return jsonOut({
+        ok: true,
+        message: "중개업소 매물목록 URL 저장 완료",
+        spreadsheetName: ss.getName(),
+        syncedAt: nowStr,
+        updated: updatedCnt,
+        brokers: readSheetObjects(ss, SHEET_BROKERS)
+      });
+    }
 
     const counts = {};
 
@@ -807,10 +897,12 @@ def _build_primary_broker_list(raw_rows: List[Dict[str, Any]]) -> List[Dict[str,
 
         if raw_name:
             target["name"] = raw_name
+        target["raw_url"] = raw_url
+        # 시트에 저장된 개별 업소 URL을 우선 그대로 사용 (비어있거나 http 미시작 시에만 회기동 매물 폴백)
         if raw_url.startswith(("http://", "https://")):
             target["url"] = raw_url
-        elif raw_name:
-            target["url"] = "https://map.naver.com/p/search/" + urllib.parse.quote(f"회기동 {raw_name}")
+        else:
+            target["url"] = DEFAULT_BROKER_FALLBACK_URL
         target["manager"] = mgr
         target["phone"] = phone
         target["note"] = note
@@ -861,4 +953,81 @@ def fetch_primary_brokers(url: str) -> List[Dict[str, str]]:
 
     # 폴백 2: 기본 4곳 (소망, 경희대, 루비, 브라운홈즈)
     return [dict(d) for d in DEFAULT_PRIMARY_BROKERS]
+
+
+def save_primary_broker_urls_to_sheet(
+    url: str, broker_updates: List[Dict[str, str]]
+) -> Tuple[bool, str]:
+    """주력 중개업소 4곳의 개별 매물목록 URL을 로컬 DB 및 구글 시트 '중개업소' 탭에 즉시 저장합니다."""
+    # 1. 로컬 SQLite 캐시 선반영 (기존 담당자/연락처/메모 유지)
+    existing = db.list_brokers_local()
+    if existing:
+        by_kw = {item["short_name"]: item["url"].strip() for item in broker_updates}
+        merged = []
+        matched_kws = set()
+        for row in existing:
+            r_copy = dict(row)
+            for kw, new_u in by_kw.items():
+                if kw in str(r_copy.get("name") or ""):
+                    r_copy["url"] = new_u
+                    matched_kws.add(kw)
+                    break
+            merged.append(r_copy)
+        for item in broker_updates:
+            if item["short_name"] not in matched_kws:
+                merged.append(
+                    {
+                        "name": item["short_name"],
+                        "category": "주력",
+                        "manager": "",
+                        "phone": "",
+                        "url": item["url"].strip(),
+                        "note": "",
+                    }
+                )
+        db.replace_brokers_local(merged)
+    else:
+        db.replace_brokers_local(
+            [
+                {
+                    "name": item["short_name"],
+                    "category": "주력",
+                    "manager": "",
+                    "phone": "",
+                    "url": item["url"].strip(),
+                    "note": "",
+                }
+                for item in broker_updates
+            ]
+        )
+
+    # 2. 구글 시트 '중개업소' 탭 업데이트
+    u = (url or "").strip()
+    if not u.startswith("https://script.google.com/"):
+        return True, "로컬 DB에 저장되었습니다. (구글 시트 URL이 연결되면 시트에도 자동 저장됩니다.)"
+
+    payload = {
+        "action": "update_brokers",
+        "broker_urls": [
+            {"short_name": item["short_name"], "url": item["url"].strip()}
+            for item in broker_updates
+        ],
+    }
+    try:
+        resp = requests.post(
+            u,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            timeout=20,
+            allow_redirects=True,
+        )
+        ok, data, msg = _parse_apps_script_response(resp)
+        if not ok:
+            return False, f"로컬 저장은 완료되었으나 구글 시트 반영 실패: {msg}"
+        if isinstance(data.get("brokers"), list) and data["brokers"]:
+            db.replace_brokers_local(data["brokers"])
+        return True, f"구글 시트 '중개업소' 탭에 {data.get('updated', len(broker_updates))}곳 매물목록 URL 저장 완료!"
+    except Exception as e:
+        return False, f"구글 시트 저장 중 오류 발생: {e}"
+
 

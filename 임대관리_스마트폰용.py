@@ -208,17 +208,105 @@ st.markdown(
         /* 사이드바 2열 버튼: '크게/아주 크게'에서도 글자 잘림(...) 완전 방지 */
         section[data-testid="stSidebar"] .stButton button,
         section[data-testid="stSidebar"] .stLinkButton a {{
-            padding-left: 6px !important;
-            padding-right: 6px !important;
-            font-size: 0.85rem !important;
+            padding-left: 8px !important;
+            padding-right: 8px !important;
+            font-size: 0.86rem !important;
             white-space: nowrap !important;
+            border-radius: 10px !important;
         }}
         section[data-testid="stSidebar"] .stButton button p,
         section[data-testid="stSidebar"] .stLinkButton a p {{
-            font-size: 0.85rem !important;
+            font-size: 0.86rem !important;
             white-space: nowrap !important;
             overflow: visible !important;
             text-overflow: clip !important;
+        }}
+
+        /* 모던 사이드바 3그룹 전용 스타일 (중개업소 · 매물 조회 · 임대 실무 기준표) */
+        .sb-sub-label {{
+            font-size: 12px !important;
+            font-weight: 800 !important;
+            color: #475569 !important;
+            letter-spacing: -0.01em !important;
+            margin: 10px 0 6px 2px !important;
+            line-height: 1.3 !important;
+        }}
+        /* 1) 주력 중개업소 2x2 카드 버튼: 화이트 + 좌측 3px 인디고 액센트 */
+        section[data-testid="stSidebar"] .st-key-sb_grp_brokers .stLinkButton a {{
+            background-color: #FFFFFF !important;
+            border: 1px solid #E2E8F0 !important;
+            border-left: 3px solid #2563EB !important;
+            border-radius: 10px !important;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06) !important;
+            color: #0F172A !important;
+            justify-content: center !important;
+            transition: all 0.15s ease !important;
+        }}
+        section[data-testid="stSidebar"] .st-key-sb_grp_brokers .stLinkButton a p {{
+            color: #0F172A !important;
+            font-weight: 800 !important;
+        }}
+        section[data-testid="stSidebar"] .st-key-sb_grp_brokers .stLinkButton a:hover {{
+            background-color: #EFF6FF !important;
+            border-color: #BFDBFE !important;
+            border-left-color: #2563EB !important;
+            color: #1D4ED8 !important;
+        }}
+        section[data-testid="stSidebar"] .st-key-sb_grp_brokers .stLinkButton a:hover p {{
+            color: #1D4ED8 !important;
+        }}
+        /* 2) 네이버 부동산 (에메랄드 틴트) */
+        section[data-testid="stSidebar"] .st-key-sb_grp_naver .stLinkButton a {{
+            background-color: #F0FDF4 !important;
+            border: 1.5px solid #86EFAC !important;
+            border-radius: 10px !important;
+            box-shadow: 0 1px 2px rgba(22, 101, 52, 0.06) !important;
+            color: #166534 !important;
+        }}
+        section[data-testid="stSidebar"] .st-key-sb_grp_naver .stLinkButton a p {{
+            color: #166534 !important;
+            font-weight: 800 !important;
+        }}
+        section[data-testid="stSidebar"] .st-key-sb_grp_naver .stLinkButton a:hover {{
+            background-color: #DCFCE7 !important;
+            border-color: #4ADE80 !important;
+        }}
+        /* 3) 서울시부동산정보광장 (네이비 틴트) */
+        section[data-testid="stSidebar"] .st-key-sb_grp_seoul .stLinkButton a {{
+            background-color: #EFF6FF !important;
+            border: 1.5px solid #93C5FD !important;
+            border-radius: 10px !important;
+            box-shadow: 0 1px 2px rgba(30, 58, 138, 0.06) !important;
+            color: #1E3A8A !important;
+        }}
+        section[data-testid="stSidebar"] .st-key-sb_grp_seoul .stLinkButton a p {{
+            color: #1E3A8A !important;
+            font-weight: 800 !important;
+        }}
+        section[data-testid="stSidebar"] .st-key-sb_grp_seoul .stLinkButton a:hover {{
+            background-color: #DBEAFE !important;
+            border-color: #60A5FA !important;
+        }}
+        /* 4) 임대 실무 기준표 (쿨그레이 틴트) */
+        section[data-testid="stSidebar"] .st-key-sb_ref_brokerage button[data-testid="stBaseButton-secondary"],
+        section[data-testid="stSidebar"] .st-key-sb_ref_brokerage button[kind="secondary"],
+        section[data-testid="stSidebar"] .st-key-sb_ref_small_tenant button[data-testid="stBaseButton-secondary"],
+        section[data-testid="stSidebar"] .st-key-sb_ref_small_tenant button[kind="secondary"] {{
+            background-color: #F8FAFC !important;
+            border: 1.5px solid #CBD5E1 !important;
+            border-radius: 10px !important;
+            color: #334155 !important;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
+        }}
+        section[data-testid="stSidebar"] .st-key-sb_ref_brokerage button[data-testid="stBaseButton-secondary"] p,
+        section[data-testid="stSidebar"] .st-key-sb_ref_small_tenant button[data-testid="stBaseButton-secondary"] p {{
+            color: #334155 !important;
+            font-weight: 700 !important;
+        }}
+        section[data-testid="stSidebar"] .st-key-sb_ref_brokerage button[data-testid="stBaseButton-secondary"]:hover,
+        section[data-testid="stSidebar"] .st-key-sb_ref_small_tenant button[data-testid="stBaseButton-secondary"]:hover {{
+            background-color: #F1F5F9 !important;
+            border-color: #94A3B8 !important;
         }}
 
         /* 전역 텍스트 고대비 (흐린 회색 완전 제거) */
@@ -1040,48 +1128,44 @@ with st.sidebar:
         parts = [p for p in [b.get("name"), b.get("manager"), b.get("phone"), b.get("note")] if p]
         return " · ".join(parts) if parts else ""
 
-    # 1행: 🏠 소망 | 🏠 경희대
-    b_r1_l, b_r1_r = st.columns(2)
-    with b_r1_l:
-        b0 = primary_brokers[0]
-        st.link_button(b0["label"], b0["url"], help=_broker_help(b0) or None, use_container_width=True)
-    with b_r1_r:
-        b1 = primary_brokers[1]
-        st.link_button(b1["label"], b1["url"], help=_broker_help(b1) or None, use_container_width=True)
+    # 그룹 1: 주력 중개업소 2x2 모던 카드 (이모지 없이 업소명만 깔끔하게)
+    st.markdown('<div class="sb-sub-label">주력 중개업소 · 네이버 매물</div>', unsafe_allow_html=True)
+    with st.container(key="sb_grp_brokers"):
+        b_r1_l, b_r1_r = st.columns(2)
+        with b_r1_l:
+            b0 = primary_brokers[0]
+            st.link_button(b0["label"], b0["url"], help=_broker_help(b0) or None, use_container_width=True)
+        with b_r1_r:
+            b1 = primary_brokers[1]
+            st.link_button(b1["label"], b1["url"], help=_broker_help(b1) or None, use_container_width=True)
 
-    # 2행: 🏠 루비 | 🏠 브라운홈즈
-    b_r2_l, b_r2_r = st.columns(2)
-    with b_r2_l:
-        b2 = primary_brokers[2]
-        st.link_button(b2["label"], b2["url"], help=_broker_help(b2) or None, use_container_width=True)
-    with b_r2_r:
-        b3 = primary_brokers[3]
-        st.link_button(b3["label"], b3["url"], help=_broker_help(b3) or None, use_container_width=True)
+        b_r2_l, b_r2_r = st.columns(2)
+        with b_r2_l:
+            b2 = primary_brokers[2]
+            st.link_button(b2["label"], b2["url"], help=_broker_help(b2) or None, use_container_width=True)
+        with b_r2_r:
+            b3 = primary_brokers[3]
+            st.link_button(b3["label"], b3["url"], help=_broker_help(b3) or None, use_container_width=True)
 
-    # 3행: 🔍 회기매물 | 🗺️ 업소지도
-    b_r3_l, b_r3_r = st.columns(2)
-    with b_r3_l:
+    # 그룹 2: 매물 · 실거래 조회 (전체 너비 2단 스택)
+    st.markdown('<div class="sb-sub-label">매물 · 실거래 조회</div>', unsafe_allow_html=True)
+    with st.container(key="sb_grp_naver"):
         st.link_button(
-            "🔍 회기매물",
+            "🔍 네이버 부동산 (회기동 매물)",
             "https://new.land.naver.com/houses?ms=37.5906,127.0535,16&a=VL:DDDGG:JWJT:SGJT:HOJT&b=B1:B2&e=RETAIL",
             use_container_width=True,
         )
-    with b_r3_r:
+    with st.container(key="sb_grp_seoul"):
         st.link_button(
-            "🗺️ 업소지도",
-            "https://map.naver.com/p/search/회기동%20공인중개사",
-            use_container_width=True,
-        )
-
-    # 4행: 🏛️ 업소조회 | 📋 요율표
-    b_r4_l, b_r4_r = st.columns(2)
-    with b_r4_l:
-        st.link_button(
-            "🏛️ 업소조회",
+            "🏛️ 서울시부동산정보광장",
             "https://land.seoul.go.kr/land/broker/brokerInfo.do",
             use_container_width=True,
         )
-    with b_r4_r:
+
+    # 그룹 3: 임대 실무 기준표 (하단 2열)
+    st.markdown('<div class="sb-sub-label">임대 실무 기준표</div>', unsafe_allow_html=True)
+    ref_c1, ref_c2 = st.columns(2)
+    with ref_c1:
         if st.button(
             "📋 요율표",
             type="primary" if st.session_state.get("fullscreen_ref") == "brokerage_fee" else "secondary",
@@ -1090,16 +1174,15 @@ with st.sidebar:
         ):
             st.session_state["fullscreen_ref"] = "brokerage_fee"
             st.rerun()
-
-    # 5행 전체 너비: ⚖️ 소액임차인 범위
-    if st.button(
-        "⚖️ 소액임차인 범위",
-        type="primary" if st.session_state.get("fullscreen_ref") == "small_tenant" else "secondary",
-        use_container_width=True,
-        key="sb_ref_small_tenant",
-    ):
-        st.session_state["fullscreen_ref"] = "small_tenant"
-        st.rerun()
+    with ref_c2:
+        if st.button(
+            "⚖️ 소액임차인",
+            type="primary" if st.session_state.get("fullscreen_ref") == "small_tenant" else "secondary",
+            use_container_width=True,
+            key="sb_ref_small_tenant",
+        ):
+            st.session_state["fullscreen_ref"] = "small_tenant"
+            st.rerun()
 
     st.divider()
 
@@ -2013,6 +2096,7 @@ with tab_settings:
             if ok:
                 if url_input.strip():
                     db.set_setting("apps_script_url", url_input.strip())
+                load_primary_brokers_cached.clear()
                 st.success(msg)
                 st.rerun()
             else:
@@ -2089,3 +2173,36 @@ with tab_settings:
             f'</div></div>',
             unsafe_allow_html=True,
         )
+
+    st.divider()
+
+    st.subheader("🤝 주력 중개업소 매물목록 URL 관리")
+    st.caption(
+        "네이버 부동산에서 각 중개업소의 개별 매물목록 주소를 복사해 붙여넣고 저장하면, "
+        "구글 시트 '중개업소' 탭과 사이드바 4개 버튼이 즉시 업데이트됩니다."
+    )
+    cur_brokers = load_primary_brokers_cached(active_script_url)
+    with st.form("edit_primary_brokers_form"):
+        broker_inputs = []
+        for idx, b in enumerate(cur_brokers):
+            short_n = b["short_name"]
+            meta_extra = " · ".join(p for p in [b.get("manager"), b.get("phone")] if p)
+            field_lbl = f"{short_n} 바로가기URL" + (f" ({meta_extra})" if meta_extra else "")
+            val = st.text_input(
+                field_lbl,
+                value=b.get("raw_url") or b.get("url") or "",
+                placeholder="https://new.land.naver.com/... (비워두면 회기동 매물 기본 링크 사용)",
+                key=f"broker_url_input_{idx}",
+            )
+            broker_inputs.append({"short_name": short_n, "url": val.strip()})
+
+        if st.form_submit_button("💾 매물목록 URL 저장", type="primary", use_container_width=True):
+            target_url = active_script_url
+            with st.spinner("구글 시트 '중개업소' 탭에 저장 중..."):
+                ok_b, msg_b = sync_mod.save_primary_broker_urls_to_sheet(target_url, broker_inputs)
+            load_primary_brokers_cached.clear()
+            if ok_b:
+                st.success(msg_b)
+                st.rerun()
+            else:
+                st.error(msg_b)
