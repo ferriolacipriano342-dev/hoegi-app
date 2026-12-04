@@ -15,6 +15,7 @@ if BASE_DIR not in sys.path:
 
 import core_db as db
 import core_law as law_mod
+import core_refs as refs_mod
 import core_sync as sync_mod
 
 # ==============================================================================
@@ -47,6 +48,8 @@ if "law_target" not in st.session_state:
     st.session_state["law_target"] = "law"
 if "sidebar_view" not in st.session_state:
     st.session_state["sidebar_view"] = "main"  # "main" | "table" | "add"
+if "fullscreen_ref" not in st.session_state:
+    st.session_state["fullscreen_ref"] = None  # None | "brokerage_fee" | "small_tenant"
 
 
 def get_secret_apps_script_url() -> str:
@@ -254,13 +257,28 @@ st.markdown(
         }}
 
         /* 버튼 스타일 (모던 미드나잇 네이비 & 선명한 화이트) */
-        .stButton button, .stDownloadButton button {{
+        .stButton button, .stDownloadButton button, .stLinkButton a {{
             min-height: 44px !important;
             border-radius: 10px !important;
             font-weight: 700 !important;
             font-size: 0.94rem !important;
             transition: all 0.16s ease !important;
             touch-action: pinch-zoom pan-x pan-y !important;
+        }}
+        .stLinkButton a {{
+            background-color: #ffffff !important;
+            color: #0f172a !important;
+            border: 1.5px solid #94a3b8 !important;
+            text-decoration: none !important;
+        }}
+        .stLinkButton a:hover {{
+            background-color: #eff6ff !important;
+            border-color: #6366f1 !important;
+            color: #1e3a8a !important;
+        }}
+        .stLinkButton a p {{
+            color: #0f172a !important;
+            font-weight: 700 !important;
         }}
         .stButton button[data-testid="stBaseButton-secondary"],
         .stButton button[kind="secondary"],
@@ -889,28 +907,32 @@ with st.sidebar:
 
     st.markdown("#### 🧭 화면 바로가기")
     cur_view = st.session_state.get("sidebar_view", "main")
+    cur_fs = st.session_state.get("fullscreen_ref")
     if st.button(
         "🏠 기본 대시보드",
-        type="primary" if cur_view == "main" else "secondary",
+        type="primary" if (cur_view == "main" and not cur_fs) else "secondary",
         use_container_width=True,
         key="nav_view_main",
     ):
+        st.session_state["fullscreen_ref"] = None
         st.session_state["sidebar_view"] = "main"
         st.rerun()
     if st.button(
         "📊 전체 39가구 통합 표",
-        type="primary" if cur_view == "table" else "secondary",
+        type="primary" if (cur_view == "table" and not cur_fs) else "secondary",
         use_container_width=True,
         key="nav_view_table",
     ):
+        st.session_state["fullscreen_ref"] = None
         st.session_state["sidebar_view"] = "table"
         st.rerun()
     if st.button(
         "➕ 새 호실 · 계약 추가",
-        type="primary" if cur_view == "add" else "secondary",
+        type="primary" if (cur_view == "add" and not cur_fs) else "secondary",
         use_container_width=True,
         key="nav_view_add",
     ):
+        st.session_state["fullscreen_ref"] = None
         st.session_state["sidebar_view"] = "add"
         st.rerun()
 
@@ -990,6 +1012,35 @@ with st.sidebar:
 
     st.divider()
 
+    st.markdown("#### 🤝 중개업소 · 매물 바로가기")
+    br_l, br_r = st.columns(2)
+    with br_l:
+        st.link_button("🏘️ 네이버부동산", "https://land.naver.com/", use_container_width=True)
+    with br_r:
+        st.link_button("📑 실거래가 조회", "https://rt.molit.go.kr/", use_container_width=True)
+
+    ref_c1, ref_c2 = st.columns(2)
+    with ref_c1:
+        if st.button(
+            "📋 중개보수 요율표",
+            type="primary" if st.session_state.get("fullscreen_ref") == "brokerage_fee" else "secondary",
+            use_container_width=True,
+            key="sb_ref_brokerage",
+        ):
+            st.session_state["fullscreen_ref"] = "brokerage_fee"
+            st.rerun()
+    with ref_c2:
+        if st.button(
+            "🏠 소액임차인 범위",
+            type="primary" if st.session_state.get("fullscreen_ref") == "small_tenant" else "secondary",
+            use_container_width=True,
+            key="sb_ref_small_tenant",
+        ):
+            st.session_state["fullscreen_ref"] = "small_tenant"
+            st.rerun()
+
+    st.divider()
+
     st.markdown("#### 🔍 화면 글씨 크기")
     f_opts = ["보통", "크게", "아주 크게"]
     cur_f = st.session_state["font_mode"] if st.session_state["font_mode"] in f_opts else "크게"
@@ -1039,9 +1090,17 @@ st.markdown(
 )
 
 # ==============================================================================
-# 5. 사이드바 전용 풀폭 화면 (전체 39가구 통합 표 / 새 호실·계약 추가) 또는 기본 5개 탭
+# 5. 전체화면 참고 안내(중개보수 요율표 / 소액임차인 범위) 또는 사이드바 전용 뷰
 # ==============================================================================
+fullscreen_ref = st.session_state.get("fullscreen_ref")
 active_view = st.session_state.get("sidebar_view", "main")
+
+if fullscreen_ref == "brokerage_fee":
+    refs_mod.render_brokerage_fee_fullscreen()
+    st.stop()
+elif fullscreen_ref == "small_tenant":
+    refs_mod.render_small_tenant_fullscreen()
+    st.stop()
 
 if active_view == "table":
     st.markdown(
@@ -1189,7 +1248,6 @@ elif active_view == "add":
 
     pad_l, form_mid, pad_r = st.columns([0.4, 3.2, 0.4])
     with form_mid:
-        st.markdown('<div class="form-card-shell">', unsafe_allow_html=True)
         with st.form("add_new_contract_full"):
             st.markdown('<div class="form-sec-title">① 호실 · 임차인 기본 정보</div>', unsafe_allow_html=True)
             a1, a2, a3 = st.columns(3)
@@ -1267,7 +1325,6 @@ elif active_view == "add":
                         st.success(f"{n_dong} {n_room}호 계약이 등록되었습니다!")
                     st.session_state["sidebar_view"] = "main"
                     st.rerun()
-        st.markdown("</div>", unsafe_allow_html=True)
     st.stop()
 
 # ==============================================================================
