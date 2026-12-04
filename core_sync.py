@@ -9,22 +9,35 @@ import requests
 
 import core_db as db
 
-SYNC_VER = "6.1"
+SYNC_VER = "6.2"
 
 DEFAULT_BROKER_FALLBACK_URL = (
-    "https://new.land.naver.com/houses?ms=37.5906,127.0535,17&a=VL:DDDGG:JWJT:SGJT:HOJT&e=RETAIL"
+    "https://new.land.naver.com/houses?ms=2AN6rz,3zkJzL,17&a=VL:DDDGG:JWJT:SGJT:HOJT&b=B1:B2&e=RETAIL"
 )
 
 
 def normalize_broker_url(raw_url: str) -> str:
-    """'new.land.naver.com/...'처럼 https://가 빠진 주소를 붙여넣어도 자동으로 https://를 보정합니다."""
+    """'new.land.naver.com/...' https:// 누락 보정 및 realtorId 포함 시 신버전 fin.land.naver.com 전용 주소로 자동 변환합니다."""
     u = str(raw_url or "").strip()
     if not u:
         return ""
-    if u.startswith(("http://", "https://")):
-        return u
-    if "." in u and " " not in u:
-        return "https://" + u.lstrip("/")
+    if not u.startswith(("http://", "https://")):
+        if "." in u and " " not in u:
+            u = "https://" + u.lstrip("/")
+        else:
+            return u
+    # 구버전 new.land.naver.com 또는 m.land.naver.com URL에 realtorId가 있으면
+    # 좌표 변환으로 realtorId가 사라지지 않는 신버전 전용 리다이렉트 주소로 자동 정리
+    try:
+        parsed = urllib.parse.urlparse(u)
+        host = (parsed.netloc or "").lower()
+        if "land.naver.com" in host:
+            qs = urllib.parse.parse_qs(parsed.query)
+            rid = (qs.get("realtorId") or [""])[0].strip()
+            if rid:
+                return f"https://fin.land.naver.com/map/redirect?realtorId={urllib.parse.quote(rid, safe='')}"
+    except Exception:
+        pass
     return u
 
 DEFAULT_PRIMARY_BROKERS: List[Dict[str, str]] = [

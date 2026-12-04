@@ -20,7 +20,7 @@ import core_refs as refs_mod
 import core_sync as sync_mod
 
 # Streamlit Cloud 핫리로드 시 이전 core_sync 모듈 캐시로 인한 AttributeError 방지
-if getattr(sync_mod, "SYNC_VER", "") != "6.1":
+if getattr(sync_mod, "SYNC_VER", "") != "6.2":
     sync_mod = importlib.reload(sync_mod)
 
 # ==============================================================================
@@ -75,9 +75,16 @@ def get_active_apps_script_url() -> str:
     return get_secret_apps_script_url()
 
 
-@st.cache_data(ttl=300, show_spinner=False)
-def load_primary_brokers_cached(script_url: str, cache_ver: str = "6.1") -> List[Dict[str, str]]:
+@st.cache_data(ttl=60, show_spinner=False)
+def load_primary_brokers_cached(script_url: str, cache_ver: str = "6.2") -> List[Dict[str, str]]:
     return sync_mod.fetch_primary_brokers(script_url)
+
+
+def _clear_broker_form_state() -> None:
+    load_primary_brokers_cached.clear()
+    for _k in list(st.session_state.keys()):
+        if str(_k).startswith("broker_url_input_"):
+            st.session_state.pop(_k, None)
 
 
 def make_gcal_url(dong: str, room: str, title: str, date_str: str, desc: str) -> str:
@@ -1121,7 +1128,7 @@ with st.sidebar:
             with st.spinner("구글 시트 불러오는 중..."):
                 ok, msg = sync_mod.pull_from_google_sheet(active_script_url, sel_year, sel_month)
             if ok:
-                load_primary_brokers_cached.clear()
+                _clear_broker_form_state()
                 st.success(msg)
                 st.rerun()
             else:
@@ -2104,7 +2111,7 @@ with tab_settings:
             if ok:
                 if url_input.strip():
                     db.set_setting("apps_script_url", url_input.strip())
-                load_primary_brokers_cached.clear()
+                _clear_broker_form_state()
                 st.success(msg)
                 st.rerun()
             else:
@@ -2208,7 +2215,7 @@ with tab_settings:
             target_url = active_script_url
             with st.spinner("구글 시트 '중개업소' 탭에 저장 중..."):
                 ok_b, msg_b = sync_mod.save_primary_broker_urls_to_sheet(target_url, broker_inputs)
-            load_primary_brokers_cached.clear()
+            _clear_broker_form_state()
             if ok_b:
                 st.success(msg_b)
                 st.rerun()
