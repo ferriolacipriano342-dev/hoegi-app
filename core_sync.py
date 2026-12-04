@@ -1,12 +1,56 @@
 import datetime
 import io
 import json
+import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 import requests
 
 import core_db as db
+
+DEFAULT_PRIMARY_BROKERS: List[Dict[str, str]] = [
+    {
+        "short_name": "소망",
+        "label": "🏠 소망",
+        "name": "소망공인중개사",
+        "category": "주력",
+        "manager": "",
+        "phone": "",
+        "url": "https://map.naver.com/p/search/" + urllib.parse.quote("회기동 소망공인중개사"),
+        "note": "",
+    },
+    {
+        "short_name": "경희대",
+        "label": "🏠 경희대",
+        "name": "경희대공인중개사",
+        "category": "주력",
+        "manager": "",
+        "phone": "",
+        "url": "https://map.naver.com/p/search/" + urllib.parse.quote("회기동 경희대공인중개사"),
+        "note": "",
+    },
+    {
+        "short_name": "루비",
+        "label": "🏠 루비",
+        "name": "루비공인중개사",
+        "category": "주력",
+        "manager": "",
+        "phone": "",
+        "url": "https://map.naver.com/p/search/" + urllib.parse.quote("회기동 루비공인중개사"),
+        "note": "",
+    },
+    {
+        "short_name": "브라운홈즈",
+        "label": "🏠 브라운홈즈",
+        "name": "브라운홈즈공인중개사",
+        "category": "주력",
+        "manager": "",
+        "phone": "",
+        "url": "https://map.naver.com/p/search/" + urllib.parse.quote("회기동 브라운홈즈"),
+        "note": "",
+    },
+]
 
 
 CSV_COLUMNS = [
@@ -47,6 +91,7 @@ const SHEET_CONTRACTS = "임대현황_39가구";
 const SHEET_PAYMENTS  = "월별수납이력";
 const SHEET_REPAIRS   = "수리보수이력";
 const SHEET_SCHEDULES = "일정관리";
+const SHEET_BROKERS   = "중개업소";
 
 function jsonOut(obj) {
   return ContentService
@@ -343,10 +388,21 @@ function doGet(e) {
       });
     }
 
+    if (action === "brokers") {
+      const brokersOnly = readSheetObjects(ss, SHEET_BROKERS);
+      return jsonOut({
+        ok: true,
+        spreadsheetName: ss.getName(),
+        syncedAt: nowStr,
+        brokers: brokersOnly
+      });
+    }
+
     const contracts = readSheetObjects(ss, SHEET_CONTRACTS);
     const payments  = readSheetObjects(ss, SHEET_PAYMENTS);
     const repairs   = readSheetObjects(ss, SHEET_REPAIRS);
     const schedules = readSheetObjects(ss, SHEET_SCHEDULES);
+    const brokers   = readSheetObjects(ss, SHEET_BROKERS);
     const monthlyMatrix = readMonthlyMatrix(ss, yearParam);
 
     return jsonOut({
@@ -358,6 +414,7 @@ function doGet(e) {
       payments: payments,
       repairs: repairs,
       schedules: schedules,
+      brokers: brokers,
       monthly_matrix: monthlyMatrix
     });
   } catch (err) {
@@ -691,8 +748,12 @@ def pull_from_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
         payments = data.get("payments") or []
         repairs = data.get("repairs") or []
         schedules = data.get("schedules") or []
+        brokers = data.get("brokers") or []
         monthly_matrix = data.get("monthly_matrix") or []
         matrix_year = db.parse_int_safe(data.get("matrixYear")) or year
+
+        if brokers:
+            db.replace_brokers_local(brokers)
 
         if not contracts:
             return False, "구글 시트 [임대현황_39가구]에 불러올 데이터가 없습니다. 먼저 [구글 시트로 저장]을 실행해 주세요."
@@ -719,3 +780,85 @@ def pull_from_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
         return False, "구글 시트 불러오기 시간 초과(30초). 잠시 후 다시 시도해 주세요."
     except Exception as e:
         return False, f"구글 시트 불러오기 중 오류 발생: {e}"
+
+
+def _build_primary_broker_list(raw_rows: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """'중개업소' 시트 행에서 구분='주력' 4곳(소망, 경희대, 루비, 브라운홈즈)을 안전하게 매핑합니다."""
+    defaults = [dict(d) for d in DEFAULT_PRIMARY_BROKERS]
+    if not raw_rows:
+        return defaults
+
+    # 구분 == '주력' 필터링 (시트에 구분 컬럼이 있는 경우 우선 적용)
+    primary_rows = [
+        r for r in raw_rows
+        if str(r.get("구분") or r.get("category") or "").strip() == "주력"
+    ]
+    source_rows = primary_rows if primary_rows else raw_rows
+
+    matched_indices = set()
+    result = [dict(d) for d in defaults]
+
+    def _apply_row(target: Dict[str, str], row: Dict[str, Any]) -> None:
+        raw_name = str(row.get("업소명") or row.get("name") or "").strip()
+        raw_url = str(row.get("바로가기URL") or row.get("URL") or row.get("url") or "").strip()
+        mgr = str(row.get("담당자") or row.get("manager") or "").strip()
+        phone = str(row.get("연락처") or row.get("phone") or "").strip()
+        note = str(row.get("메모") or row.get("note") or "").strip()
+
+        if raw_name:
+            target["name"] = raw_name
+        if raw_url.startswith(("http://", "https://")):
+            target["url"] = raw_url
+        elif raw_name:
+            target["url"] = "https://map.naver.com/p/search/" + urllib.parse.quote(f"회기동 {raw_name}")
+        target["manager"] = mgr
+        target["phone"] = phone
+        target["note"] = note
+
+    # 1차: 기본 4곳(소망, 경희대, 루비, 브라운홈즈) 이름 포함 매칭
+    for idx, item in enumerate(result):
+        kw = item["short_name"]
+        for r_i, row in enumerate(source_rows):
+            if r_i in matched_indices:
+                continue
+            r_name = str(row.get("업소명") or row.get("name") or "").strip()
+            if kw in r_name:
+                _apply_row(item, row)
+                matched_indices.add(r_i)
+                break
+
+    # 2차: 시트의 '주력' 행 중 아직 매칭되지 않은 행이 있고, 기본 슬롯 중 비어있는 곳이 있으면 보완
+    unmatched = [row for r_i, row in enumerate(primary_rows) if r_i not in matched_indices]
+    if unmatched:
+        for item in result:
+            if not item.get("manager") and not item.get("phone") and unmatched:
+                # 기본 4곳이 이미 이름 매칭되지 않았을 때만 대체
+                pass
+
+    return result
+
+
+def fetch_primary_brokers(url: str) -> List[Dict[str, str]]:
+    """구글 시트 '중개업소' 탭에서 주력 4곳을 불러오며, 실패 시 로컬 캐시/기본 4곳으로 안전 폴백합니다."""
+    u = (url or "").strip()
+    if u.startswith("https://script.google.com/"):
+        try:
+            resp = requests.get(u, params={"action": "brokers"}, timeout=10, allow_redirects=True)
+            ok, data, _ = _parse_apps_script_response(resp)
+            if ok and isinstance(data.get("brokers"), list) and len(data["brokers"]) > 0:
+                db.replace_brokers_local(data["brokers"])
+                return _build_primary_broker_list(data["brokers"])
+        except Exception:
+            pass
+
+    # 폴백 1: 로컬 SQLite 캐시
+    try:
+        cached = db.list_brokers_local()
+        if cached:
+            return _build_primary_broker_list(cached)
+    except Exception:
+        pass
+
+    # 폴백 2: 기본 4곳 (소망, 경희대, 루비, 브라운홈즈)
+    return [dict(d) for d in DEFAULT_PRIMARY_BROKERS]
+

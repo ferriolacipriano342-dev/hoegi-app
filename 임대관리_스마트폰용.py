@@ -70,6 +70,11 @@ def get_active_apps_script_url() -> str:
     return get_secret_apps_script_url()
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def load_primary_brokers_cached(script_url: str) -> List[Dict[str, str]]:
+    return sync_mod.fetch_primary_brokers(script_url)
+
+
 def make_gcal_url(dong: str, room: str, title: str, date_str: str, desc: str) -> str:
     if not date_str:
         return "https://calendar.google.com"
@@ -199,6 +204,21 @@ st.markdown(
         section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {{
             color: #334155 !important;
             font-weight: 500 !important;
+        }}
+        /* 사이드바 2열 버튼: '크게/아주 크게'에서도 글자 잘림(...) 완전 방지 */
+        section[data-testid="stSidebar"] .stButton button,
+        section[data-testid="stSidebar"] .stLinkButton a {{
+            padding-left: 6px !important;
+            padding-right: 6px !important;
+            font-size: 0.85rem !important;
+            white-space: nowrap !important;
+        }}
+        section[data-testid="stSidebar"] .stButton button p,
+        section[data-testid="stSidebar"] .stLinkButton a p {{
+            font-size: 0.85rem !important;
+            white-space: nowrap !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
         }}
 
         /* 전역 텍스트 고대비 (흐린 회색 완전 제거) */
@@ -1005,6 +1025,7 @@ with st.sidebar:
             with st.spinner("구글 시트 불러오는 중..."):
                 ok, msg = sync_mod.pull_from_google_sheet(active_script_url, sel_year, sel_month)
             if ok:
+                load_primary_brokers_cached.clear()
                 st.success(msg)
                 st.rerun()
             else:
@@ -1013,31 +1034,72 @@ with st.sidebar:
     st.divider()
 
     st.markdown("#### 🤝 중개업소 · 매물 바로가기")
-    br_l, br_r = st.columns(2)
-    with br_l:
-        st.link_button("🏘️ 네이버부동산", "https://land.naver.com/", use_container_width=True)
-    with br_r:
-        st.link_button("📑 실거래가 조회", "https://rt.molit.go.kr/", use_container_width=True)
+    primary_brokers = load_primary_brokers_cached(active_script_url)
 
-    ref_c1, ref_c2 = st.columns(2)
-    with ref_c1:
+    def _broker_help(b: Dict[str, str]) -> str:
+        parts = [p for p in [b.get("name"), b.get("manager"), b.get("phone"), b.get("note")] if p]
+        return " · ".join(parts) if parts else ""
+
+    # 1행: 🏠 소망 | 🏠 경희대
+    b_r1_l, b_r1_r = st.columns(2)
+    with b_r1_l:
+        b0 = primary_brokers[0]
+        st.link_button(b0["label"], b0["url"], help=_broker_help(b0) or None, use_container_width=True)
+    with b_r1_r:
+        b1 = primary_brokers[1]
+        st.link_button(b1["label"], b1["url"], help=_broker_help(b1) or None, use_container_width=True)
+
+    # 2행: 🏠 루비 | 🏠 브라운홈즈
+    b_r2_l, b_r2_r = st.columns(2)
+    with b_r2_l:
+        b2 = primary_brokers[2]
+        st.link_button(b2["label"], b2["url"], help=_broker_help(b2) or None, use_container_width=True)
+    with b_r2_r:
+        b3 = primary_brokers[3]
+        st.link_button(b3["label"], b3["url"], help=_broker_help(b3) or None, use_container_width=True)
+
+    # 3행: 🔍 회기매물 | 🗺️ 업소지도
+    b_r3_l, b_r3_r = st.columns(2)
+    with b_r3_l:
+        st.link_button(
+            "🔍 회기매물",
+            "https://new.land.naver.com/houses?ms=37.5906,127.0535,16&a=VL:DDDGG:JWJT:SGJT:HOJT&b=B1:B2&e=RETAIL",
+            use_container_width=True,
+        )
+    with b_r3_r:
+        st.link_button(
+            "🗺️ 업소지도",
+            "https://map.naver.com/p/search/회기동%20공인중개사",
+            use_container_width=True,
+        )
+
+    # 4행: 🏛️ 업소조회 | 📋 요율표
+    b_r4_l, b_r4_r = st.columns(2)
+    with b_r4_l:
+        st.link_button(
+            "🏛️ 업소조회",
+            "https://land.seoul.go.kr/land/broker/brokerInfo.do",
+            use_container_width=True,
+        )
+    with b_r4_r:
         if st.button(
-            "📋 중개보수 요율표",
+            "📋 요율표",
             type="primary" if st.session_state.get("fullscreen_ref") == "brokerage_fee" else "secondary",
             use_container_width=True,
             key="sb_ref_brokerage",
         ):
             st.session_state["fullscreen_ref"] = "brokerage_fee"
             st.rerun()
-    with ref_c2:
-        if st.button(
-            "🏠 소액임차인 범위",
-            type="primary" if st.session_state.get("fullscreen_ref") == "small_tenant" else "secondary",
-            use_container_width=True,
-            key="sb_ref_small_tenant",
-        ):
-            st.session_state["fullscreen_ref"] = "small_tenant"
-            st.rerun()
+
+    # 5행 전체 너비: ⚖️ 소액임차인 범위
+    if st.button(
+        "⚖️ 소액임차인 범위",
+        type="primary" if st.session_state.get("fullscreen_ref") == "small_tenant" else "secondary",
+        use_container_width=True,
+        key="sb_ref_small_tenant",
+    ):
+        st.session_state["fullscreen_ref"] = "small_tenant"
+        st.rerun()
 
     st.divider()
 

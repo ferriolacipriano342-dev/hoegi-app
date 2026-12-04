@@ -109,6 +109,19 @@ def init_tables() -> None:
     cur.execute(
         "CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT DEFAULT '')"
     )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS brokers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            category TEXT DEFAULT '주력',
+            manager TEXT DEFAULT '',
+            phone TEXT DEFAULT '',
+            url TEXT DEFAULT '',
+            note TEXT DEFAULT ''
+        )
+        """
+    )
 
     # 기존 contracts 테이블에 신규 컬럼 안전 추가 (기존 데이터 100% 보존)
     cur.execute("PRAGMA table_info(contracts)")
@@ -171,6 +184,47 @@ def set_setting(key: str, value: str) -> None:
     )
     conn.commit()
     conn.close()
+
+
+# ==============================================================================
+# 중개업소(brokers) 캐시 저장/조회
+# ==============================================================================
+def list_brokers_local() -> List[Dict[str, Any]]:
+    conn = get_db()
+    rows = conn.execute("SELECT name, category, manager, phone, url, note FROM brokers ORDER BY id ASC").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def replace_brokers_local(broker_rows: List[Dict[str, Any]]) -> int:
+    if not broker_rows:
+        return 0
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM brokers")
+    cnt = 0
+    for br in broker_rows:
+        name = str(br.get("업소명") or br.get("name") or "").strip()
+        if not name:
+            continue
+        cur.execute(
+            """
+            INSERT INTO brokers (name, category, manager, phone, url, note)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                name,
+                str(br.get("구분") or br.get("category") or "").strip(),
+                str(br.get("담당자") or br.get("manager") or "").strip(),
+                str(br.get("연락처") or br.get("phone") or "").strip(),
+                str(br.get("바로가기URL") or br.get("url") or "").strip(),
+                str(br.get("메모") or br.get("note") or "").strip(),
+            ),
+        )
+        cnt += 1
+    conn.commit()
+    conn.close()
+    return cnt
 
 
 # ==============================================================================
