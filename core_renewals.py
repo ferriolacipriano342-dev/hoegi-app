@@ -5,6 +5,7 @@ import io
 import json
 import re
 import urllib.parse
+import uuid
 import zlib
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -19,6 +20,10 @@ try:
 except Exception:
     HAS_PIL = False
 
+RENEWALS_VER = "7.1"
+
+DATE_PICKER_MIN = datetime.date(2020, 1, 1)
+DATE_PICKER_MAX = datetime.date(2035, 12, 31)
 
 RENEWAL_STATUS_STYLES: Dict[str, Tuple[str, str, str]] = {
     "만기임박(협의전)": ("#fff7ed", "#c2410c", "#fed7aa"),
@@ -61,7 +66,7 @@ def format_room_option_label(u: Dict[str, Any]) -> str:
 
 
 # ==============================================================================
-# 2. 이미지 자동 리사이징(가로 800px 이하 JPEG) & Base64 인코딩/디코딩
+# 2. 이미지 자동 리사이징(가로 800px 이하 JPEG) & 다중 누적 Base64 인코딩/디코딩
 # ==============================================================================
 def compress_image_to_jpeg_bytes(
     raw_bytes: bytes, max_width: int = 800, max_b64_chars: int = 44000
@@ -89,6 +94,7 @@ def compress_image_to_jpeg_bytes(
             (min(max_width, 540), 40),
             (min(max_width, 440), 34),
             (min(max_width, 360), 28),
+            (min(max_width, 280), 24),
         ]
         best_bytes = raw_bytes
         for target_w, q in steps:
@@ -108,30 +114,26 @@ def compress_image_to_jpeg_bytes(
         return raw_bytes
 
 
-def encode_uploaded_files(uploaded_files: List[Any]) -> Tuple[str, str, List[str]]:
-    """업로드된 파일(PDF/JPG/PNG)을 압축·Base64 JSON으로 직렬화합니다."""
-    if not uploaded_files:
-        return "", "", []
-    if not isinstance(uploaded_files, list):
-        uploaded_files = [uploaded_files]
-
-    valid_files = [f for f in uploaded_files if f is not None]
+def encode_file_dicts(file_dicts: List[Dict[str, Any]]) -> Tuple[str, str, List[str]]:
+    """[{'name': str, 'mime': str, 'bytes': bytes}, ...] 목록을 압축·Base64 JSON으로 직렬화합니다."""
+    valid_files = [f for f in (file_dicts or []) if f and f.get("bytes")]
     if not valid_files:
         return "", "", []
 
-    # 구글 시트 단일 셀 50,000자 제한 내에 다중 이미지도 안전하게 들어가도록 파일별 예산 배분
+    # 구글 시트 단일 셀 50,000자 제한 내에 여러 장의 누적 첨부도 안전하게 들어가도록 예산 배분
     total_budget = 44000
-    per_file_budget = max(7500, (total_budget - 400 * len(valid_files)) // len(valid_files))
+    per_file_budget = max(5000, (total_budget - 350 * len(valid_files)) // len(valid_files))
 
     items: List[Dict[str, Any]] = []
     names: List[str] = []
     warnings: List[str] = []
 
-    for uf in valid_files:
-        raw_name = str(getattr(uf, "name", "attachment") or "attachment").strip()
-        raw_bytes = uf.getvalue()
+    for f in valid_files:
+        raw_name = str(f.get("name") or "attachment").strip()
+        raw_bytes = bytes(f.get("bytes") or b"")
+        mime_hint = str(f.get("mime") or "").strip().lower()
         lower_name = raw_name.lower()
-        is_pdf = lower_name.endswith(".pdf") or getattr(uf, "type", "") == "application/pdf"
+        is_pdf = lower_name.endswith(".pdf") or mime_hint == "application/pdf"
 
         if is_pdf:
             b64_raw = base64.b64encode(raw_bytes).decode("ascii")
@@ -140,11 +142,8 @@ def encode_uploaded_files(uploaded_files: List[Any]) -> Tuple[str, str, List[str
             else:
                 comp = zlib.compress(raw_bytes, level=9)
                 b64_z = base64.b64encode(comp).decode("ascii")
-                if len(b64_z) <= 45000:
-                    items.append({"name": raw_name, "mime": "application/pdf", "enc": "zlib+b64", "b64": b64_z})
-                else:
-                    # 로컬 DB에는 원본 보관, 시트 전송 시에만 50,000자 한도 보호 작동
-                    items.append({"name": raw_name, "mime": "application/pdf", "enc": "zlib+b64", "b64": b64_z})
+                items.append({"name": raw_name, "mime": "application/pdf", "enc": "zlib+b64", "b64": b64_z})
+                if len(b64_z) > 45000:
                     warnings.append(
                         f"'{raw_name}' PDF 용량이 커서 앱 내장 DB에 원본 저장되며, 구글 시트에는 파일명만 기록됩니다. "
                         "(구글 시트까지 완전 보관하려면 사진/캡처 이미지(JPG·PNG) 업로드를 권장합니다.)"
@@ -161,6 +160,26 @@ def encode_uploaded_files(uploaded_files: List[Any]) -> Tuple[str, str, List[str
     att_names = "; ".join(names)
     att_json = json.dumps(items, ensure_ascii=False, separators=(",", ":"))
     return att_names, att_json, warnings
+
+
+def encode_uploaded_files(uploaded_files: List[Any]) -> Tuple[str, str, List[str]]:
+    """Streamlit UploadedFile 목록을 encode_file_dicts로 전달합니다."""
+    if not uploaded_files:
+        return "", "", []
+    if not isinstance(uploaded_files, list):
+        uploaded_files = [uploaded_files]
+    converted = []
+    for uf in uploaded_files:
+        if uf is None:
+            continue
+        converted.append(
+            {
+                "name": str(getattr(uf, "name", "attachment") or "attachment").strip(),
+                "mime": str(getattr(uf, "type", "") or "").strip(),
+                "bytes": uf.getvalue(),
+            }
+        )
+    return encode_file_dicts(converted)
 
 
 def decode_attachments(att_data_str: str, att_names_str: str = "") -> List[Dict[str, Any]]:
@@ -206,8 +225,115 @@ def decode_attachments(att_data_str: str, att_names_str: str = "") -> List[Dict[
         return []
 
 
+def merge_and_encode_attachments(
+    existing_att_data: str,
+    existing_att_names: str,
+    new_file_dicts: List[Dict[str, Any]],
+) -> Tuple[str, str, int, List[str]]:
+    """기존 첨부파일 목록을 보존한 채 새 파일들을 뒤에 누적 추가해 재인코딩합니다."""
+    existing_decoded = decode_attachments(existing_att_data, existing_att_names)
+    kept_files: List[Dict[str, Any]] = []
+    oversized_names: List[str] = []
+    for item in existing_decoded:
+        if item.get("oversized") or not item.get("bytes"):
+            if item.get("name"):
+                oversized_names.append(str(item["name"]))
+            continue
+        kept_files.append(
+            {
+                "name": item["name"],
+                "mime": item["mime"],
+                "bytes": item["bytes"],
+            }
+        )
+
+    combined = kept_files + [f for f in (new_file_dicts or []) if f and f.get("bytes")]
+    merged_names, merged_json, warns = encode_file_dicts(combined)
+    if oversized_names:
+        prefix = "; ".join(oversized_names)
+        merged_names = f"{prefix}; {merged_names}" if merged_names else prefix
+    return merged_names, merged_json, len(combined), warns
+
+
+def _render_cumulative_uploader(
+    queue_key: str,
+    ver_key: str,
+    label: str,
+    allowed_types: List[str],
+    help_text: str = "",
+) -> List[Dict[str, Any]]:
+    """여러 번 나눠서 파일을 올려도 기존 첨부가 유지되고 개별 삭제(✕)가 가능한 누적 업로더."""
+    if queue_key not in st.session_state:
+        st.session_state[queue_key] = []
+    if ver_key not in st.session_state:
+        st.session_state[ver_key] = 0
+
+    up_ver = int(st.session_state[ver_key])
+    picked = st.file_uploader(
+        label,
+        type=allowed_types,
+        accept_multiple_files=True,
+        help=help_text or None,
+        key=f"{queue_key}_u_{up_ver}",
+    )
+
+    if picked:
+        queue: List[Dict[str, Any]] = list(st.session_state[queue_key])
+        existing_sigs = {(it["name"], it["size"]) for it in queue}
+        added_any = False
+        for uf in picked:
+            raw_b = uf.getvalue()
+            nm = str(getattr(uf, "name", "attachment") or "attachment").strip()
+            sig = (nm, len(raw_b))
+            if sig in existing_sigs:
+                continue
+            queue.append(
+                {
+                    "id": uuid.uuid4().hex[:8],
+                    "name": nm,
+                    "mime": str(getattr(uf, "type", "") or "").strip(),
+                    "bytes": raw_b,
+                    "size": len(raw_b),
+                }
+            )
+            existing_sigs.add(sig)
+            added_any = True
+        st.session_state[queue_key] = queue
+        st.session_state[ver_key] = up_ver + 1
+        if added_any:
+            st.rerun()
+
+    staged: List[Dict[str, Any]] = list(st.session_state.get(queue_key) or [])
+    if staged:
+        st.markdown(
+            f'<div style="font-size:0.84rem; font-weight:800; color:#1e40af; margin:6px 0 4px 0;">'
+            f'📎 누적 첨부 대기 목록 ({len(staged)}개) — 다른 폴더/갤러리에서 추가로 더 올릴 수 있습니다</div>',
+            unsafe_allow_html=True,
+        )
+        for idx, it in enumerate(staged):
+            size_kb = max(1, (int(it.get("size", 0)) + 1023) // 1024)
+            is_pdf = str(it["name"]).lower().endswith(".pdf") or str(it.get("mime", "")).lower() == "application/pdf"
+            icon = "📄" if is_pdf else "🖼️"
+            fc_l, fc_r = st.columns([4.2, 0.9])
+            with fc_l:
+                st.markdown(
+                    f'<div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; '
+                    f'padding:6px 10px; font-size:0.84rem; color:#0f172a; display:flex; '
+                    f'justify-content:space-between; align-items:center;">'
+                    f'<span>{icon} <b>{idx + 1}. {html_lib.escape(it["name"])}</b></span>'
+                    f'<span style="color:#64748b; font-size:0.78rem;">{size_kb:,} KB</span>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+            with fc_r:
+                if st.button("✕ 삭제", key=f"{queue_key}_rm_{it['id']}", use_container_width=True):
+                    st.session_state[queue_key] = [x for x in staged if x["id"] != it["id"]]
+                    st.rerun()
+    return staged
+
+
 # ==============================================================================
-# 3. 만기임박(D-90 ~ 만기초과) 목록 계산
+# 3. 만기임박(D-90 ~ 만기초과) 목록 계산 및 날짜 기본값 제안
 # ==============================================================================
 def get_expiring_units_90d(
     units: List[Dict[str, Any]],
@@ -231,8 +357,6 @@ def get_expiring_units_90d(
         item["latest_renewal"] = latest
         result.append(item)
 
-    # 90일 이내 만기 예정(D-0 ~ D-90)을 가장 임박한 순으로 먼저 보여주고,
-    # 이어서 최근 만기 초과 호실부터 D-Day 순으로 정렬
     result.sort(
         key=lambda x: (
             0 if int(x["expiry_days"]) >= 0 else 1,
@@ -253,18 +377,41 @@ def _status_pill_html(status: str) -> str:
     )
 
 
-def _suggest_next_dates(prev_expiry_str: str) -> Tuple[str, str]:
+def _clamp_picker_date(dt: datetime.date) -> datetime.date:
+    if dt < DATE_PICKER_MIN:
+        return DATE_PICKER_MIN
+    if dt > DATE_PICKER_MAX:
+        return DATE_PICKER_MAX
+    return dt
+
+
+def suggest_next_date_objects(
+    prev_expiry_str: str, prev_start_str: str = ""
+) -> Tuple[datetime.date, datetime.date]:
+    """기존 만기일 다음 날을 새 시작일로, 기존 계약기간(1년/2년) 또는 기본 2년 뒤를 새 만기일로 안전 계산합니다."""
     today = datetime.date.today()
-    prev_dt = db.parse_date_safe(prev_expiry_str)
-    if prev_dt:
-        start_dt = prev_dt + datetime.timedelta(days=1)
+    prev_exp = db.parse_date_safe(prev_expiry_str)
+    prev_start = db.parse_date_safe(prev_start_str)
+
+    if prev_exp:
+        start_dt = prev_exp + datetime.timedelta(days=1)
     else:
         start_dt = today
+
+    # 기존 계약기간이 명확한 1년(약 350~380일) 계약이면 1년 연장, 그 외에는 기본 2년 연장 제안
+    years_add = 2
+    if prev_exp and prev_start and prev_exp > prev_start:
+        orig_days = (prev_exp - prev_start).days
+        if 350 <= orig_days <= 380:
+            years_add = 1
+
     try:
-        end_dt = start_dt.replace(year=start_dt.year + 2) - datetime.timedelta(days=1)
+        end_dt = start_dt.replace(year=start_dt.year + years_add) - datetime.timedelta(days=1)
     except ValueError:
-        end_dt = start_dt + datetime.timedelta(days=729)
-    return start_dt.isoformat(), end_dt.isoformat()
+        # 2월 29일 윤년 예외 처리
+        end_dt = start_dt + datetime.timedelta(days=365 * years_add - 1)
+
+    return _clamp_picker_date(start_dt), _clamp_picker_date(end_dt)
 
 
 def _format_diff_badge(new_val: int, prev_val: int) -> str:
@@ -489,6 +636,8 @@ def render_renewal_management_view(
     flash_msg = st.session_state.pop("rn_flash_msg", "")
     if flash_msg:
         st.success(flash_msg)
+    for w_msg in st.session_state.pop("rn_flash_warns", []):
+        st.warning(w_msg)
 
     # ------------------------------------------------------------------
     # ① A동·B동 연동 호실 드롭다운
@@ -584,7 +733,7 @@ def render_renewal_management_view(
     )
 
     # ------------------------------------------------------------------
-    # ② 과거 ~ 현재 누적 재계약 · 연장 이력 (최신순)
+    # ② 과거 ~ 현재 누적 재계약 · 연장 이력 (최신순) + 기존 이력에 증빙자료 누적 추가
     # ------------------------------------------------------------------
     st.markdown(f"### 📋 {selected_unit['room_label']} 누적 재계약 · 연장 이력 ({len(room_history)}건)")
     if not room_history:
@@ -606,7 +755,6 @@ def render_renewal_management_view(
             rep_s = str(rec.get("report_status") or "미완료")
             created_s = str(rec.get("created_at") or "")
 
-            # 직전 이력(오래된 쪽 = idx+1)과 비교해 보증금/월세 변동 표시
             prev_rec = room_history[idx + 1] if idx + 1 < len(room_history) else None
             dep_diff = _format_diff_badge(rec["deposit"], prev_rec["deposit"]) if prev_rec else ""
             rent_diff = _format_diff_badge(rec["rent"], prev_rec["rent"]) if prev_rec else ""
@@ -675,6 +823,55 @@ def render_renewal_management_view(
             elif str(rec.get("attachment_names") or "").strip():
                 st.caption(f"📎 첨부파일명: {rec['attachment_names']}")
 
+            # 기존 저장된 이력에 증빙자료 추가 누적 업로드 (덮어쓰기 없음)
+            with st.expander(f"📎 증빙자료 추가 업로드 (기존 {len(attachments)}개 유지 · 누적 추가)", expanded=False):
+                st.caption(
+                    "기존에 저장된 문자 캡처·계약서를 그대로 유지하면서, 나중에 받은 정식 재계약서나 "
+                    "주택임대차신고 필증 등을 추가로 누적 첨부해 구글 시트 [재계약이력]에 바로 반영합니다."
+                )
+                app_q_key = f"rn_append_q_{hid}"
+                app_v_key = f"rn_append_v_{hid}"
+                staged_append = _render_cumulative_uploader(
+                    queue_key=app_q_key,
+                    ver_key=app_v_key,
+                    label="추가할 증빙자료 선택 (PDF, JPG, PNG · 여러 번 나눠서 선택 가능)",
+                    allowed_types=["pdf", "jpg", "jpeg", "png", "webp"],
+                )
+                if st.button(
+                    f"📎 증빙자료 누적 저장 및 시트 동기화 ({len(staged_append)}개 추가)",
+                    type="primary",
+                    use_container_width=True,
+                    disabled=(len(staged_append) == 0),
+                    key=f"btn_append_save_{hid}",
+                ):
+                    merged_names, merged_json, tot_cnt, merge_warns = merge_and_encode_attachments(
+                        rec.get("attachment_data", ""),
+                        rec.get("attachment_names", ""),
+                        staged_append,
+                    )
+                    updated_rec = db.upsert_renewal(
+                        {
+                            **rec,
+                            "attachment_names": merged_names,
+                            "attachment_data": merged_json,
+                        }
+                    )
+                    sync_note = ""
+                    if active_script_url:
+                        with st.spinner("구글 시트 [재계약이력]에 증빙자료 반영 중..."):
+                            ok_ap, msg_ap = sync_mod.push_renewal_records_to_sheet(active_script_url, [updated_rec])
+                        sync_note = f" ({msg_ap})" if ok_ap else f" (시트 반영 주의: {msg_ap})"
+                    st.session_state[app_q_key] = []
+                    st.session_state[app_v_key] = int(st.session_state.get(app_v_key, 0)) + 1
+                    if clear_caches_fn:
+                        clear_caches_fn()
+                    st.session_state["rn_flash_msg"] = (
+                        f"증빙자료 {len(staged_append)}개 누적 추가 완료! (총 {tot_cnt}개 보관){sync_note}"
+                    )
+                    if merge_warns:
+                        st.session_state["rn_flash_warns"] = merge_warns
+                    st.rerun()
+
             # 이력별 빠른 상태 수정 및 삭제
             hc1, hc2, hc3 = st.columns([1.8, 1.0, 0.8])
             with hc1:
@@ -720,16 +917,13 @@ def render_renewal_management_view(
     st.divider()
 
     # ------------------------------------------------------------------
-    # ③ 새 재계약 · 연장 등록 폼 (선택된 호실 정보 자동 입력)
+    # ③ 새 재계약 · 연장 등록 (달력 Date Picker + 여러 번 나눠 누적 업로드 지원)
     # ------------------------------------------------------------------
     st.markdown(f"### ➕ {selected_unit['room_label']} 새 재계약 · 연장 등록")
 
     mode_choice = st.radio(
         "계약·연장 방식 선택",
-        [
-            "정식재계약",
-            "약식문자연장",
-        ],
+        ["정식재계약", "약식문자연장"],
         format_func=lambda m: (
             "📄 정식 재계약서 업로드 (PDF, JPG, PNG)"
             if m == "정식재계약"
@@ -740,8 +934,11 @@ def render_renewal_management_view(
     )
 
     form_seq = int(st.session_state.get("rn_form_seq", 0))
-    form_key = f"rn_new_form_{unit_key[0]}_{unit_key[1]}_{mode_choice}_{form_seq}"
-    sug_start, sug_end = _suggest_next_dates(selected_unit.get("expiry_date", ""))
+    field_ns = f"rn_f_{unit_key[0]}_{unit_key[1]}_{form_seq}"
+    sug_start_dt, sug_end_dt = suggest_next_date_objects(
+        selected_unit.get("expiry_date", ""),
+        selected_unit.get("start_date", ""),
+    )
     default_prog_idx = (
         db.RENEWAL_STATUS_OPTIONS.index("계약서작성완료")
         if mode_choice == "정식재계약"
@@ -750,7 +947,7 @@ def render_renewal_management_view(
     rep_opts = ["미완료", "완료", "대상아님"]
     cur_rep_idx = rep_opts.index(selected_unit["report_status"]) if selected_unit["report_status"] in rep_opts else 0
 
-    with st.form(form_key):
+    with st.container(border=True):
         st.markdown(
             f'<div style="background:#f1f5f9; border-radius:10px; padding:8px 12px; font-size:0.86rem; color:#1e293b; margin-bottom:10px;">'
             f'<b>자동 불러오기 완료:</b> {html_lib.escape(selected_unit["room_label"])} · '
@@ -760,126 +957,190 @@ def render_renewal_management_view(
             unsafe_allow_html=True,
         )
 
-        st.markdown('<div class="form-sec-title">① 계약기간 · 조건 (현재 호실 정보 자동 채움)</div>', unsafe_allow_html=True)
+        st.markdown('<div class="form-sec-title">① 계약기간 · 조건 (달력 선택 · 현재 호실 정보 자동 채움)</div>', unsafe_allow_html=True)
         d1, d2, d3 = st.columns(3)
         with d1:
-            f_prev_exp = st.text_input("이전 만기일", value=selected_unit.get("expiry_date", ""), placeholder="YYYY-MM-DD")
+            f_prev_exp = st.text_input(
+                "이전 만기일",
+                value=selected_unit.get("expiry_date", ""),
+                placeholder="YYYY-MM-DD",
+                key=f"{field_ns}_prev_exp",
+            )
         with d2:
-            f_new_start = st.text_input("새 계약 시작일", value=sug_start, placeholder="YYYY-MM-DD")
+            f_new_start_dt = st.date_input(
+                "새 계약 시작일 (달력 선택)",
+                value=sug_start_dt,
+                min_value=DATE_PICKER_MIN,
+                max_value=DATE_PICKER_MAX,
+                format="YYYY-MM-DD",
+                key=f"{field_ns}_new_start",
+            )
         with d3:
-            f_new_exp = st.text_input("새 계약 만기일", value=sug_end, placeholder="YYYY-MM-DD")
+            f_new_exp_dt = st.date_input(
+                "새 계약 만기일 (달력 선택)",
+                value=sug_end_dt,
+                min_value=DATE_PICKER_MIN,
+                max_value=DATE_PICKER_MAX,
+                format="YYYY-MM-DD",
+                key=f"{field_ns}_new_exp",
+            )
 
         m1, m2, m3 = st.columns(3)
         with m1:
-            f_dep = st.number_input("보증금 (원)", min_value=0, step=1000000, value=int(selected_unit["deposit"]))
+            f_dep = st.number_input(
+                "보증금 (원)",
+                min_value=0,
+                step=1000000,
+                value=int(selected_unit["deposit"]),
+                key=f"{field_ns}_dep",
+            )
         with m2:
-            f_rent = st.number_input("월세 (원)", min_value=0, step=10000, value=int(selected_unit["rent"]))
+            f_rent = st.number_input(
+                "월세 (원)",
+                min_value=0,
+                step=10000,
+                value=int(selected_unit["rent"]),
+                key=f"{field_ns}_rent",
+            )
         with m3:
-            f_mfee = st.number_input("관리비 (원)", min_value=0, step=10000, value=int(selected_unit["maintenance_fee"]))
+            f_mfee = st.number_input(
+                "관리비 (원)",
+                min_value=0,
+                step=10000,
+                value=int(selected_unit["maintenance_fee"]),
+                key=f"{field_ns}_mfee",
+            )
 
         s1, s2, s3 = st.columns(3)
         with s1:
-            f_tenant = st.text_input("임차인명", value=selected_unit.get("tenant_name", ""))
+            f_tenant = st.text_input(
+                "임차인명",
+                value=selected_unit.get("tenant_name", ""),
+                key=f"{field_ns}_tenant",
+            )
         with s2:
-            f_progress = st.selectbox("진행상태", db.RENEWAL_STATUS_OPTIONS, index=default_prog_idx)
+            f_progress = st.selectbox(
+                "진행상태",
+                db.RENEWAL_STATUS_OPTIONS,
+                index=default_prog_idx,
+                key=f"{field_ns}_prog_{mode_choice}",
+            )
         with s3:
-            f_report = st.selectbox("주택임대차신고 여부", rep_opts, index=cur_rep_idx)
+            f_report = st.selectbox(
+                "주택임대차신고 여부",
+                rep_opts,
+                index=cur_rep_idx,
+                key=f"{field_ns}_rep",
+            )
 
-        st.markdown('<div class="form-sec-title">② 증빙 자료 (계약서 · 문자 내용 · 캡처 이미지)</div>', unsafe_allow_html=True)
+        st.markdown('<div class="form-sec-title">② 증빙 자료 (여러 번 나눠서 누적 업로드 가능)</div>', unsafe_allow_html=True)
+        staged_q_key = f"rn_new_staged_{unit_key[0]}_{unit_key[1]}"
+        staged_v_key = f"rn_new_staged_v_{unit_key[0]}_{unit_key[1]}"
+
         if mode_choice == "정식재계약":
-            f_files = st.file_uploader(
-                "📄 정식 재계약서 업로드 (PDF, JPG, PNG · 여러 장 선택 가능 · 이미지는 가로 800px 이하 자동 압축)",
-                type=["pdf", "jpg", "jpeg", "png", "webp"],
-                accept_multiple_files=True,
+            staged_files = _render_cumulative_uploader(
+                queue_key=staged_q_key,
+                ver_key=staged_v_key,
+                label="📄 정식 재계약서 · 신고필증 업로드 (PDF, JPG, PNG · 여러 번 나눠 선택 시 자동 누적 · 이미지는 가로 800px 이하 자동 압축)",
+                allowed_types=["pdf", "jpg", "jpeg", "png", "webp"],
             )
             f_sms = st.text_area(
                 "📝 특약 · 협의 메모 (선택)",
                 height=85,
                 placeholder="재계약 특약사항이나 중개사·임차인 협의 메모를 입력하세요...",
+                key=f"{field_ns}_sms",
             )
         else:
             f_sms = st.text_area(
                 "💬 약식 문자 · 카톡 연장 합의 내용 (전문 붙여넣기)",
                 height=130,
                 placeholder="임차인과 주고받은 문자·카카오톡 연장 합의 원문을 그대로 붙여넣어 주세요...",
+                key=f"{field_ns}_sms",
             )
-            f_files = st.file_uploader(
-                "🖼️ 문자 · 카톡 캡처 이미지 다중 업로드 (JPG, PNG · 가로 800px 이하 JPEG 자동 압축)",
-                type=["jpg", "jpeg", "png", "webp"],
-                accept_multiple_files=True,
+            staged_files = _render_cumulative_uploader(
+                queue_key=staged_q_key,
+                ver_key=staged_v_key,
+                label="🖼️ 문자 · 카톡 캡처 이미지 다중 업로드 (JPG, PNG · 다른 폴더/갤러리에서 여러 번 나눠 올려도 자동 누적 · 가로 800px 이하 JPEG 압축)",
+                allowed_types=["jpg", "jpeg", "png", "webp", "pdf"],
             )
 
         update_main = st.checkbox(
             "✅ 메인 39가구 시트의 현재 계약정보(만기일·보증금·월세·관리비·신고여부)도 함께 최신화",
             value=True,
+            key=f"{field_ns}_upd_main",
         )
 
-        submitted = st.form_submit_button(
-            "💾 재계약 · 연장 이력 저장 및 구글 시트 동기화",
-            type="primary",
-            use_container_width=True,
+        save_btn_label = (
+            f"💾 재계약 · 연장 이력 저장 및 구글 시트 동기화 (첨부 {len(staged_files)}개)"
+            if staged_files
+            else "💾 재계약 · 연장 이력 저장 및 구글 시트 동기화"
         )
-
-        if submitted:
-            att_names, att_data, att_warns = encode_uploaded_files(f_files or [])
-            eff_report = "완료" if f_progress == "임대차신고완료" else f_report
-            saved_rec = db.upsert_renewal(
-                {
-                    "dong": selected_unit["dong"],
-                    "room": unit_key[1],
-                    "tenant_name": f_tenant.strip() or selected_unit["tenant_name"],
-                    "contract_type": mode_choice,
-                    "prev_expiry_date": f_prev_exp.strip(),
-                    "new_start_date": f_new_start.strip(),
-                    "new_expiry_date": f_new_exp.strip(),
-                    "deposit": int(f_dep),
-                    "rent": int(f_rent),
-                    "maintenance_fee": int(f_mfee),
-                    "progress_status": f_progress,
-                    "sms_content": f_sms.strip(),
-                    "attachment_names": att_names,
-                    "attachment_data": att_data,
-                    "report_status": eff_report,
-                }
-            )
-
-            # 메인 39가구 contracts 최신화
-            if update_main:
-                db.upsert_contract(
+        if st.button(save_btn_label, type="primary", use_container_width=True, key=f"{field_ns}_submit"):
+            new_start_iso = f_new_start_dt.isoformat() if isinstance(f_new_start_dt, datetime.date) else str(f_new_start_dt)
+            new_exp_iso = f_new_exp_dt.isoformat() if isinstance(f_new_exp_dt, datetime.date) else str(f_new_exp_dt)
+            if isinstance(f_new_start_dt, datetime.date) and isinstance(f_new_exp_dt, datetime.date) and f_new_exp_dt < f_new_start_dt:
+                st.error("새 계약 만기일은 새 계약 시작일보다 이후 날짜여야 합니다.")
+            else:
+                att_names, att_data, att_warns = encode_file_dicts(staged_files)
+                eff_report = "완료" if f_progress == "임대차신고완료" else f_report
+                saved_rec = db.upsert_renewal(
                     {
-                        **selected_unit,
+                        "dong": selected_unit["dong"],
+                        "room": unit_key[1],
                         "tenant_name": f_tenant.strip() or selected_unit["tenant_name"],
+                        "contract_type": mode_choice,
+                        "prev_expiry_date": f_prev_exp.strip(),
+                        "new_start_date": new_start_iso,
+                        "new_expiry_date": new_exp_iso,
                         "deposit": int(f_dep),
                         "rent": int(f_rent),
                         "maintenance_fee": int(f_mfee),
-                        "start_date": f_new_start.strip() or selected_unit.get("start_date", ""),
-                        "expiry_date": f_new_exp.strip() or selected_unit.get("expiry_date", ""),
+                        "progress_status": f_progress,
+                        "sms_content": f_sms.strip(),
+                        "attachment_names": att_names,
+                        "attachment_data": att_data,
                         "report_status": eff_report,
-                        "occupancy_status": "입주"
-                        if (f_tenant.strip() and "공실" not in f_tenant)
-                        else selected_unit.get("occupancy_status", "입주"),
-                    },
-                    contract_id=int(selected_unit["id"]),
+                    }
                 )
 
-            # 구글 시트 동기화
-            sync_msgs: List[str] = []
-            if active_script_url:
-                with st.spinner("구글 시트 동기화 중..."):
-                    if update_main:
-                        ok_all, msg_all = sync_mod.push_to_google_sheet(active_script_url, sel_year, sel_month)
-                        sync_msgs.append(msg_all if ok_all else f"메인 시트 동기화 주의: {msg_all}")
-                    else:
-                        ok_rn, msg_rn = sync_mod.push_renewal_records_to_sheet(active_script_url, [saved_rec])
-                        sync_msgs.append(msg_rn if ok_rn else f"재계약이력 시트 동기화 주의: {msg_rn}")
+                if update_main:
+                    db.upsert_contract(
+                        {
+                            **selected_unit,
+                            "tenant_name": f_tenant.strip() or selected_unit["tenant_name"],
+                            "deposit": int(f_dep),
+                            "rent": int(f_rent),
+                            "maintenance_fee": int(f_mfee),
+                            "start_date": new_start_iso or selected_unit.get("start_date", ""),
+                            "expiry_date": new_exp_iso or selected_unit.get("expiry_date", ""),
+                            "report_status": eff_report,
+                            "occupancy_status": "입주"
+                            if (f_tenant.strip() and "공실" not in f_tenant)
+                            else selected_unit.get("occupancy_status", "입주"),
+                        },
+                        contract_id=int(selected_unit["id"]),
+                    )
 
-            for w in att_warns:
-                st.warning(w)
-            st.session_state["rn_form_seq"] = form_seq + 1
-            if clear_caches_fn:
-                clear_caches_fn()
-            st.session_state["rn_flash_msg"] = (
-                f"{selected_unit['room_label']} {mode_choice} 이력 저장 완료!"
-                + (f" ({' / '.join(sync_msgs)})" if sync_msgs else "")
-            )
-            st.rerun()
+                sync_msgs: List[str] = []
+                if active_script_url:
+                    with st.spinner("구글 시트 동기화 중..."):
+                        if update_main:
+                            ok_all, msg_all = sync_mod.push_to_google_sheet(active_script_url, sel_year, sel_month)
+                            sync_msgs.append(msg_all if ok_all else f"메인 시트 동기화 주의: {msg_all}")
+                        else:
+                            ok_rn, msg_rn = sync_mod.push_renewal_records_to_sheet(active_script_url, [saved_rec])
+                            sync_msgs.append(msg_rn if ok_rn else f"재계약이력 시트 동기화 주의: {msg_rn}")
+
+                st.session_state[staged_q_key] = []
+                st.session_state[staged_v_key] = int(st.session_state.get(staged_v_key, 0)) + 1
+                st.session_state["rn_form_seq"] = form_seq + 1
+                if clear_caches_fn:
+                    clear_caches_fn()
+                st.session_state["rn_flash_msg"] = (
+                    f"{selected_unit['room_label']} {mode_choice} 이력 저장 완료!"
+                    + (f" (첨부 {len(staged_files)}개)" if staged_files else "")
+                    + (f" ({' / '.join(sync_msgs)})" if sync_msgs else "")
+                )
+                if att_warns:
+                    st.session_state["rn_flash_warns"] = att_warns
+                st.rerun()

@@ -21,7 +21,7 @@ import core_renewals as renewals_mod
 import core_sync as sync_mod
 
 # Streamlit Cloud 핫리로드 시 이전 모듈 캐시로 인한 AttributeError 방지
-if getattr(sync_mod, "SYNC_VER", "") != "7.0":
+if getattr(sync_mod, "SYNC_VER", "") != "7.0" or getattr(renewals_mod, "RENEWALS_VER", "") != "7.1":
     db = importlib.reload(db)
     sync_mod = importlib.reload(sync_mod)
     renewals_mod = importlib.reload(renewals_mod)
