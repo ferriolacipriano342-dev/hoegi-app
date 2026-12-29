@@ -21,7 +21,7 @@ import core_renewals as renewals_mod
 import core_sync as sync_mod
 
 # Streamlit Cloud 핫리로드 시 이전 모듈 캐시로 인한 AttributeError 방지
-if getattr(sync_mod, "SYNC_VER", "") != "7.0" or getattr(renewals_mod, "RENEWALS_VER", "") != "7.1":
+if getattr(sync_mod, "SYNC_VER", "") != "7.0" or getattr(renewals_mod, "RENEWALS_VER", "") != "7.2":
     db = importlib.reload(db)
     sync_mod = importlib.reload(sync_mod)
     renewals_mod = importlib.reload(renewals_mod)
@@ -844,6 +844,7 @@ st.markdown(
         .pill-unpaid {{ background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }}
         .pill-vacant {{ background: #e2e8f0; color: #1e293b; border: 1px solid #cbd5e1; }}
         .pill-exp-red {{ background: #ffedd5; color: #9a3412; border: 1px solid #fdba74; }}
+        .pill-exp-ext {{ background: #ecfdf5; color: #047857; border: 1px solid #6ee7b7; }}
         .pill-exp-ok {{ background: #f1f5f9; color: #1e293b; border: 1px solid #cbd5e1; }}
         .pill-rep-done {{ background: #dbeafe; color: #1e3a8a; border: 1px solid #93c5fd; }}
         .pill-rep-miss {{ background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }}
@@ -1328,6 +1329,10 @@ if active_view != "renewal":
             st.session_state["sidebar_view"] = "renewal"
             st.rerun()
 
+    _m_flash = st.session_state.pop("main_flash_msg", "")
+    if _m_flash:
+        st.success(_m_flash)
+
 if active_view == "renewal":
     renewals_mod.render_renewal_management_view(
         units=units,
@@ -1554,11 +1559,12 @@ elif active_view == "add":
                     if auto_sync and active_script_url:
                         ok_s, msg_s = sync_mod.push_to_google_sheet(active_script_url, sel_year, sel_month)
                         if ok_s:
-                            st.success(f"{n_dong} {n_room}호 등록 및 구글 시트 백업 완료!")
+                            st.session_state["main_flash_msg"] = f"{n_dong} {n_room.strip()}호 계약 저장 및 구글 시트 즉시 반영 완료!"
                         else:
-                            st.warning(f"{n_dong} {n_room}호는 앱에 저장되었으나 시트 백업 실패: {msg_s}")
+                            st.session_state["main_flash_msg"] = f"{n_dong} {n_room.strip()}호 저장 완료 (시트 백업 주의: {msg_s})"
                     else:
-                        st.success(f"{n_dong} {n_room}호 계약이 등록되었습니다!")
+                        st.session_state["main_flash_msg"] = f"{n_dong} {n_room.strip()}호 계약이 등록·갱신되었습니다!"
+                    st.cache_data.clear()
                     st.session_state["sidebar_view"] = "main"
                     st.rerun()
     st.stop()
@@ -1584,7 +1590,9 @@ def render_unit_card(u: Dict[str, Any]) -> None:
         card_accent = "#dc2626"
         pay_pill = '<span class="pill pill-unpaid">🔴 당월 미납</span>'
 
-    if u["expiry_state"] in ("expired", "soon") and not u["is_vacant"]:
+    if u["expiry_state"] == "extended" and not u["is_vacant"]:
+        exp_pill = f'<span class="pill pill-exp-ext">{html_lib.escape(u["expiry_badge"])}</span>'
+    elif u["expiry_state"] in ("expired", "soon") and not u["is_vacant"]:
         exp_pill = f'<span class="pill pill-exp-red">⏰ {html_lib.escape(u["expiry_badge"])}</span>'
     else:
         exp_pill = f'<span class="pill pill-exp-ok">📅 {html_lib.escape(u["expiry_badge"])}</span>'
@@ -1698,6 +1706,7 @@ def render_unit_card(u: Dict[str, Any]) -> None:
 
             e_mfee = st.number_input("관리비 (원)", min_value=0, step=10000, value=int(u["maintenance_fee"]))
             e_note = st.text_area("비고 (민원·수선이력·특약)", value=u["note"], height=75)
+            e_sync_sheet = st.checkbox("저장 시 구글 시트에도 즉시 반영", value=bool(active_script_url))
 
             if st.form_submit_button("💾 변경사항 저장", type="primary", use_container_width=True):
                 db.upsert_contract(
@@ -1717,7 +1726,16 @@ def render_unit_card(u: Dict[str, Any]) -> None:
                     },
                     contract_id=cid,
                 )
-                st.success(f"{e_dong} {e_room}호 저장 완료!")
+                if e_sync_sheet and active_script_url:
+                    ok_e, msg_e = sync_mod.push_to_google_sheet(active_script_url, sel_year, sel_month)
+                    st.session_state["main_flash_msg"] = (
+                        f"{e_dong} {e_room}호 수정 및 구글 시트 반영 완료!"
+                        if ok_e
+                        else f"{e_dong} {e_room}호 저장 완료 (시트 주의: {msg_e})"
+                    )
+                else:
+                    st.session_state["main_flash_msg"] = f"{e_dong} {e_room}호 저장 완료!"
+                st.cache_data.clear()
                 st.rerun()
 
         if st.button(f"🔄 {u['room_label']} 재계약·연장 이력/등록 바로가기", key=f"go_rn_card_{cid}", use_container_width=True):

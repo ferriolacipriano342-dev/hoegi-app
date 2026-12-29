@@ -370,8 +370,22 @@ def get_contracts_with_status(year: int, month: int) -> List[Dict[str, Any]]:
         """
     )
     repair_map = {(r["dong"], r["room_clean"]): dict(r) for r in cur.fetchall()}
+
+    # 호실별 최신 재계약/연장 이력 조회 (완료 상태 및 사전 연장 여부 판별용)
+    latest_renewal_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    try:
+        for rr in cur.execute(
+            "SELECT * FROM renewals ORDER BY created_at DESC, id DESC"
+        ).fetchall():
+            r_dict = dict(rr)
+            rk = (str(r_dict.get("dong") or "").strip(), str(r_dict.get("room") or "").replace("호", "").strip())
+            if rk not in latest_renewal_map:
+                latest_renewal_map[rk] = r_dict
+    except Exception:
+        pass
     conn.close()
 
+    completed_rn_statuses = {"문자합의완료", "계약서작성완료", "임대차신고완료"}
     today = datetime.date.today()
     enriched: List[Dict[str, Any]] = []
 
@@ -402,27 +416,48 @@ def get_contracts_with_status(year: int, month: int) -> List[Dict[str, Any]]:
         c["paid_amount"] = raw_amount if raw_amount > 0 else (c["total_bill"] if c["is_paid"] else 0)
         c["is_unpaid"] = (not c["is_vacant"]) and (not c["is_paid"])
 
-        # 계약 만기 계산 (2개월 = 60일 이내 또는 만료 경과)
+        latest_rn = latest_renewal_map.get((c["dong"], room_clean)) or {}
+        rn_status = str(latest_rn.get("progress_status") or "").strip()
+        c["latest_renewal_status"] = rn_status
+        c["is_renewal_completed"] = rn_status in completed_rn_statuses
+
+        # 계약 만기 및 연장확정 배지 계산
+        start_dt = parse_date_safe(c["start_date"])
         exp_date = parse_date_safe(c["expiry_date"])
         c["expiry_days"] = None
-        c["expiry_state"] = "none"  # expired / soon / normal / none
+        c["expiry_state"] = "none"  # extended / expired / soon / normal / none
         c["expiry_badge"] = "만기 미입력"
         c["is_expiring_2m"] = False
         if exp_date:
             delta = (exp_date - today).days
+            exp_iso = exp_date.isoformat()
             c["expiry_days"] = delta
-            if delta < 0:
-                c["expiry_state"] = "expired"
-                c["expiry_badge"] = f"만료 {abs(delta)}일 경과"
-                c["is_expiring_2m"] = not c["is_vacant"]
+            is_pre_extended = (start_dt is not None and start_dt > today and delta >= 0)
+            if is_pre_extended:
+                c["expiry_state"] = "extended"
+                c["expiry_badge"] = f"✅ 연장확정 (만기 {exp_iso} · D-{delta})"
+                c["is_expiring_2m"] = False
+            elif delta < 0:
+                if c["is_renewal_completed"]:
+                    c["expiry_state"] = "extended"
+                    c["expiry_badge"] = f"✅ 연장확정 (만기 {exp_iso})"
+                    c["is_expiring_2m"] = False
+                else:
+                    c["expiry_state"] = "expired"
+                    c["expiry_badge"] = f"만료 {exp_iso} (+{abs(delta)}일)"
+                    c["is_expiring_2m"] = not c["is_vacant"]
             elif delta <= 60:
-                c["expiry_state"] = "soon"
-                c["expiry_badge"] = f"만기 D-{delta}"
-                c["is_expiring_2m"] = not c["is_vacant"]
+                if c["is_renewal_completed"]:
+                    c["expiry_state"] = "extended"
+                    c["expiry_badge"] = f"✅ 연장확정 (만기 {exp_iso} · D-{delta})"
+                    c["is_expiring_2m"] = False
+                else:
+                    c["expiry_state"] = "soon"
+                    c["expiry_badge"] = f"만기 {exp_iso} (D-{delta})"
+                    c["is_expiring_2m"] = not c["is_vacant"]
             else:
                 c["expiry_state"] = "normal"
-                months_left = delta // 30
-                c["expiry_badge"] = f"{months_left}개월 남음 (D-{delta})"
+                c["expiry_badge"] = f"만기 {exp_iso} (D-{delta})"
 
         # 주택임대차신고 여부
         rep_status = (c["report_status"] or "미완료").strip()
@@ -620,6 +655,14 @@ def upsert_contract(data: Dict[str, Any], contract_id: Optional[int] = None) -> 
         if not tenant_name:
             tenant_name = "공실"
     note = str(data.get("note", "")).strip()
+
+    if not contract_id and dong and room:
+        ex_row = cur.execute(
+            "SELECT id FROM contracts WHERE dong = ? AND REPLACE(room, '호', '') = ?",
+            (dong, room),
+        ).fetchone()
+        if ex_row:
+            contract_id = int(ex_row["id"])
 
     if contract_id:
         cur.execute(

@@ -20,7 +20,13 @@ try:
 except Exception:
     HAS_PIL = False
 
-RENEWALS_VER = "7.1"
+RENEWALS_VER = "7.2"
+
+COMPLETED_RENEWAL_STATUSES = {
+    "문자합의완료",
+    "계약서작성완료",
+    "임대차신고완료",
+}
 
 DATE_PICKER_MIN = datetime.date(2020, 1, 1)
 DATE_PICKER_MAX = datetime.date(2035, 12, 31)
@@ -339,7 +345,9 @@ def get_expiring_units_90d(
     units: List[Dict[str, Any]],
     latest_status_map: Optional[Dict[Tuple[str, str], Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
+    """만기 90일 이내(D-90 ~ 만기초과)이면서 아직 연장·재계약이 완료되지 않은 호실만 반환합니다."""
     status_map = latest_status_map if latest_status_map is not None else db.get_latest_renewal_status_map()
+    today = datetime.date.today()
     result: List[Dict[str, Any]] = []
     for u in units:
         if u.get("is_vacant"):
@@ -347,11 +355,27 @@ def get_expiring_units_90d(
         days = u.get("expiry_days")
         if days is None or days > 90:
             continue
+
+        # 새 계약 시작일이 아직 도래하지 않은 사전 연장 확정 호실은 만기임박에서 제외
+        start_dt = db.parse_date_safe(u.get("start_date", ""))
+        if start_dt and start_dt > today and days >= 0:
+            continue
+
         key = (str(u.get("dong") or "").strip(), str(u.get("room") or "").replace("호", "").strip())
         latest = status_map.get(key) or {}
         prog = str(latest.get("progress_status") or "만기임박(협의전)").strip()
         if prog not in db.RENEWAL_STATUS_OPTIONS:
             prog = "만기임박(협의전)"
+
+        # 문자합의완료 / 계약서작성완료 / 임대차신고완료 상태는 만기임박 카운트 및 팝업에서 즉시 제외
+        if prog in COMPLETED_RENEWAL_STATUSES:
+            continue
+
+        # 최근 누적 이력의 새 만기일이 이미 90일 이후로 연장된 경우도 즉시 제외
+        rn_new_exp = db.parse_date_safe(latest.get("new_expiry_date", ""))
+        if rn_new_exp and (rn_new_exp - today).days > 90:
+            continue
+
         item = dict(u)
         item["renewal_status"] = prog
         item["latest_renewal"] = latest
@@ -562,13 +586,14 @@ def show_renewal_status_dialog(
                 if active_script_url:
                     ok_s, msg_s = sync_mod.push_renewal_records_to_sheet(active_script_url, saved_recs)
                     if ok_s:
-                        if clear_caches_fn:
-                            clear_caches_fn()
                         st.success(f"{len(saved_recs)}건 상태 저장 및 구글 시트 반영 완료!")
                     else:
                         st.warning(f"앱에는 저장되었으나 시트 반영 주의: {msg_s}")
                 else:
                     st.success(f"{len(saved_recs)}건 진행상태가 저장되었습니다.")
+                st.cache_data.clear()
+                if clear_caches_fn:
+                    clear_caches_fn()
                 st.session_state["open_renewal_dialog"] = False
                 st.rerun()
     with act_r:
@@ -707,7 +732,14 @@ def render_renewal_management_view(
         )
 
     exp_badge = selected_unit.get("expiry_badge") or "만기 미입력"
-    exp_cls = "pill-exp-red" if selected_unit.get("expiry_state") in ("expired", "soon") else "pill-exp-ok"
+    exp_state = selected_unit.get("expiry_state") or "normal"
+    if exp_state == "extended":
+        exp_pill_html = f'<span class="pill pill-exp-ext">{html_lib.escape(exp_badge)}</span>'
+    elif exp_state in ("expired", "soon"):
+        exp_pill_html = f'<span class="pill pill-exp-red">⏰ {html_lib.escape(exp_badge)}</span>'
+    else:
+        exp_pill_html = f'<span class="pill pill-exp-ok">📅 {html_lib.escape(exp_badge)}</span>'
+
     st.markdown(
         f'<div class="unit-card" style="--card-accent:#2563eb; background:#f8fbff;">'
         f'<div class="unit-head">'
@@ -715,7 +747,7 @@ def render_renewal_management_view(
         f'<span class="unit-tenant">{html_lib.escape(selected_unit["tenant_name"])}</span></div>'
         f'<div class="pill-row">'
         f'{_status_pill_html(cur_prog)}'
-        f'<span class="pill {exp_cls}">⏰ {html_lib.escape(exp_badge)}</span>'
+        f'{exp_pill_html}'
         f'<span class="pill pill-rep-done">신고: {html_lib.escape(selected_unit["report_status"])}</span>'
         f'</div>'
         f'</div>'
@@ -889,9 +921,10 @@ def render_renewal_management_view(
                         ok_u, msg_u = sync_mod.push_renewal_records_to_sheet(active_script_url, [updated_rec])
                         if not ok_u:
                             st.warning(msg_u)
+                    st.cache_data.clear()
                     if clear_caches_fn:
                         clear_caches_fn()
-                    st.success("진행상태가 업데이트되었습니다.")
+                    st.session_state["rn_flash_msg"] = f"진행상태가 [{upd_st}](으)로 업데이트되었습니다."
                     st.rerun()
             with hc3:
                 if st.button("🗑️ 삭제", key=f"hist_del_{hid}", use_container_width=True):
@@ -934,10 +967,16 @@ def render_renewal_management_view(
     )
 
     form_seq = int(st.session_state.get("rn_form_seq", 0))
-    field_ns = f"rn_f_{unit_key[0]}_{unit_key[1]}_{form_seq}"
+    # 기존 계약기간(이전 만기일): 누적 이력이 있다면 가장 최근 이력의 새 만기일 우선, 없으면 메인 시트 만기일 사용
+    latest_rn_exp = str(room_history[0].get("new_expiry_date") or "").strip() if room_history else ""
+    latest_rn_start = str(room_history[0].get("new_start_date") or "").strip() if room_history else ""
+    effective_prev_exp = latest_rn_exp or str(selected_unit.get("expiry_date") or "").strip()
+    effective_prev_start = latest_rn_start or str(selected_unit.get("start_date") or "").strip()
+
+    field_ns = f"rn_f_{unit_key[0]}_{unit_key[1]}_{effective_prev_exp}_{form_seq}"
     sug_start_dt, sug_end_dt = suggest_next_date_objects(
-        selected_unit.get("expiry_date", ""),
-        selected_unit.get("start_date", ""),
+        effective_prev_exp,
+        effective_prev_start,
     )
     default_prog_idx = (
         db.RENEWAL_STATUS_OPTIONS.index("계약서작성완료")
@@ -952,7 +991,8 @@ def render_renewal_management_view(
             f'<div style="background:#f1f5f9; border-radius:10px; padding:8px 12px; font-size:0.86rem; color:#1e293b; margin-bottom:10px;">'
             f'<b>자동 불러오기 완료:</b> {html_lib.escape(selected_unit["room_label"])} · '
             f'임차인 <b>{html_lib.escape(selected_unit["tenant_name"])}</b> · '
-            f'연락처 <b>{html_lib.escape(phone_str or "미입력")}</b>'
+            f'연락처 <b>{html_lib.escape(phone_str or "미입력")}</b> · '
+            f'기준 만기일 <b>{html_lib.escape(effective_prev_exp or "미입력")}</b>'
             f'</div>',
             unsafe_allow_html=True,
         )
@@ -962,7 +1002,7 @@ def render_renewal_management_view(
         with d1:
             f_prev_exp = st.text_input(
                 "이전 만기일",
-                value=selected_unit.get("expiry_date", ""),
+                value=effective_prev_exp,
                 placeholder="YYYY-MM-DD",
                 key=f"{field_ns}_prev_exp",
             )
@@ -1134,10 +1174,11 @@ def render_renewal_management_view(
                 st.session_state[staged_q_key] = []
                 st.session_state[staged_v_key] = int(st.session_state.get(staged_v_key, 0)) + 1
                 st.session_state["rn_form_seq"] = form_seq + 1
+                st.cache_data.clear()
                 if clear_caches_fn:
                     clear_caches_fn()
                 st.session_state["rn_flash_msg"] = (
-                    f"{selected_unit['room_label']} {mode_choice} 이력 저장 완료!"
+                    f"{selected_unit['room_label']} {mode_choice} 이력 저장 및 최신 계약기간 연동 완료!"
                     + (f" (첨부 {len(staged_files)}개)" if staged_files else "")
                     + (f" ({' / '.join(sync_msgs)})" if sync_msgs else "")
                 )
