@@ -9,7 +9,27 @@ import requests
 
 import core_db as db
 
-SYNC_VER = "6.2"
+SYNC_VER = "7.0"
+
+RENEWAL_HEADERS = [
+    "이력ID",
+    "동",
+    "호수",
+    "임차인명",
+    "계약유형(정식재계약/약식문자연장)",
+    "이전만기일",
+    "새시작일",
+    "새만기일",
+    "보증금",
+    "월세",
+    "관리비",
+    "진행상태",
+    "약식문자내용",
+    "첨부파일명",
+    "첨부파일데이터",
+    "임대차신고여부",
+    "등록일시",
+]
 
 DEFAULT_BROKER_FALLBACK_URL = (
     "https://new.land.naver.com/houses?ms=2AN6rz,3zkJzL,17&a=VL:DDDGG:JWJT:SGJT:HOJT&b=B1:B2&e=RETAIL"
@@ -127,6 +147,12 @@ const SHEET_PAYMENTS  = "월별수납이력";
 const SHEET_REPAIRS   = "수리보수이력";
 const SHEET_SCHEDULES = "일정관리";
 const SHEET_BROKERS   = "중개업소";
+const SHEET_RENEWALS  = "재계약이력";
+const RENEWAL_HEADERS = [
+  "이력ID", "동", "호수", "임차인명", "계약유형(정식재계약/약식문자연장)",
+  "이전만기일", "새시작일", "새만기일", "보증금", "월세", "관리비",
+  "진행상태", "약식문자내용", "첨부파일명", "첨부파일데이터", "임대차신고여부", "등록일시"
+];
 
 function jsonOut(obj) {
   return ContentService
@@ -431,6 +457,95 @@ function ensureBrokersSheet(ss) {
   return sh;
 }
 
+function ensureRenewalsSheet(ss) {
+  let sh = ss.getSheetByName(SHEET_RENEWALS);
+  if (sh) {
+    if (sh.getLastRow() < 1) {
+      sh.getRange(1, 1, 1, RENEWAL_HEADERS.length)
+        .setValues([RENEWAL_HEADERS])
+        .setBackground("#e9eff7")
+        .setFontColor("#1e293b")
+        .setFontWeight("bold")
+        .setHorizontalAlignment("center");
+      sh.setFrozenRows(1);
+    }
+    return sh;
+  }
+  sh = ss.insertSheet(SHEET_RENEWALS);
+  sh.getRange(1, 1, 1, RENEWAL_HEADERS.length)
+    .setValues([RENEWAL_HEADERS])
+    .setBackground("#e9eff7")
+    .setFontColor("#1e293b")
+    .setFontWeight("bold")
+    .setHorizontalAlignment("center");
+  sh.setFrozenRows(1);
+  sh.setColumnWidth(1, 180);
+  sh.setColumnWidth(13, 280);
+  sh.setColumnWidth(14, 180);
+  sh.setColumnWidth(15, 160);
+  return sh;
+}
+
+function upsertRenewalsInSheet(ss, items) {
+  const sh = ensureRenewalsSheet(ss);
+  const lastRow = sh.getLastRow();
+  const lastCol = Math.max(sh.getLastColumn(), RENEWAL_HEADERS.length);
+  const headers = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(h => String(h || "").trim());
+  const useHeaders = headers[0] ? headers : RENEWAL_HEADERS;
+  const idCol = useHeaders.indexOf("이력ID");
+  const existingMap = {};
+  if (lastRow >= 2 && idCol >= 0) {
+    const idVals = sh.getRange(2, idCol + 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < idVals.length; i++) {
+      const k = String(idVals[i][0] || "").trim();
+      if (k) existingMap[k] = i + 2;
+    }
+  }
+
+  let saved = 0;
+  for (let i = 0; i < items.length; i++) {
+    const rec = items[i] || {};
+    const hid = String(rec["이력ID"] || "").trim();
+    if (!hid) continue;
+    const rowArr = useHeaders.map(h => (rec[h] === undefined || rec[h] === null) ? "" : rec[h]);
+    if (existingMap[hid]) {
+      const rowNum = existingMap[hid];
+      sh.getRange(rowNum, 1, 1, useHeaders.length).setValues([rowArr]);
+    } else {
+      sh.appendRow(rowArr);
+      const newRowNum = sh.getLastRow();
+      existingMap[hid] = newRowNum;
+      // 숫자 서식 (보증금, 월세, 관리비)
+      ["보증금", "월세", "관리비"].forEach(colName => {
+        const ci = useHeaders.indexOf(colName);
+        if (ci >= 0) {
+          sh.getRange(newRowNum, ci + 1).setNumberFormat("#,##0").setHorizontalAlignment("right");
+        }
+      });
+    }
+    saved++;
+  }
+  return saved;
+}
+
+function deleteRenewalInSheet(ss, historyId) {
+  const sh = ss.getSheetByName(SHEET_RENEWALS);
+  if (!sh || !historyId) return 0;
+  const lastRow = sh.getLastRow();
+  if (lastRow < 2) return 0;
+  const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(h => String(h || "").trim());
+  const idCol = headers.indexOf("이력ID");
+  if (idCol < 0) return 0;
+  const vals = sh.getRange(2, idCol + 1, lastRow - 1, 1).getValues();
+  for (let i = vals.length - 1; i >= 0; i--) {
+    if (String(vals[i][0] || "").trim() === String(historyId).trim()) {
+      sh.deleteRow(i + 2);
+      return 1;
+    }
+  }
+  return 0;
+}
+
 function doGet(e) {
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -458,12 +573,25 @@ function doGet(e) {
       });
     }
 
+    if (action === "renewals") {
+      ensureRenewalsSheet(ss);
+      const renewalsOnly = readSheetObjects(ss, SHEET_RENEWALS);
+      return jsonOut({
+        ok: true,
+        spreadsheetName: ss.getName(),
+        syncedAt: nowStr,
+        renewals: renewalsOnly
+      });
+    }
+
     ensureBrokersSheet(ss);
+    ensureRenewalsSheet(ss);
     const contracts = readSheetObjects(ss, SHEET_CONTRACTS);
     const payments  = readSheetObjects(ss, SHEET_PAYMENTS);
     const repairs   = readSheetObjects(ss, SHEET_REPAIRS);
     const schedules = readSheetObjects(ss, SHEET_SCHEDULES);
     const brokers   = readSheetObjects(ss, SHEET_BROKERS);
+    const renewals  = readSheetObjects(ss, SHEET_RENEWALS);
     const monthlyMatrix = readMonthlyMatrix(ss, yearParam);
 
     return jsonOut({
@@ -476,6 +604,7 @@ function doGet(e) {
       repairs: repairs,
       schedules: schedules,
       brokers: brokers,
+      renewals: renewals,
       monthly_matrix: monthlyMatrix
     });
   } catch (err) {
@@ -546,6 +675,28 @@ function doPost(e) {
       });
     }
 
+    if (payload.action === "upsert_renewal" && Array.isArray(payload.renewals)) {
+      const savedCnt = upsertRenewalsInSheet(ss, payload.renewals);
+      return jsonOut({
+        ok: true,
+        message: "재계약이력 시트 저장 완료",
+        spreadsheetName: ss.getName(),
+        syncedAt: nowStr,
+        saved: savedCnt
+      });
+    }
+
+    if (payload.action === "delete_renewal" && payload.history_id) {
+      const delCnt = deleteRenewalInSheet(ss, payload.history_id);
+      return jsonOut({
+        ok: true,
+        message: "재계약이력 삭제 완료",
+        spreadsheetName: ss.getName(),
+        syncedAt: nowStr,
+        deleted: delCnt
+      });
+    }
+
     const counts = {};
 
     if (Array.isArray(payload.contracts) && Array.isArray(payload.contract_headers)) {
@@ -594,6 +745,13 @@ function doPost(e) {
 
     if (payload.monthly_matrix && Array.isArray(payload.monthly_matrix.rows)) {
       counts.monthly_matrix = writeMonthlyMatrixSheet(ss, payload.monthly_matrix);
+    }
+
+    ensureRenewalsSheet(ss);
+    if (Array.isArray(payload.renewals) && payload.renewals.length > 0) {
+      counts.renewals = upsertRenewalsInSheet(ss, payload.renewals);
+    } else {
+      counts.renewals = Math.max(0, (ss.getSheetByName(SHEET_RENEWALS).getLastRow() || 1) - 1);
     }
 
     return jsonOut({
@@ -809,6 +967,9 @@ def push_to_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
 
     monthly_matrix = build_monthly_matrix_payload(units, payments_raw, year)
 
+    renewals_raw = db.list_renewals()
+    renewals_payload = [renewal_row_to_sheet_dict(r) for r in renewals_raw]
+
     body = {
         "contract_headers": CSV_COLUMNS,
         "contracts": contracts_payload,
@@ -818,6 +979,8 @@ def push_to_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
         "repairs": repairs_payload,
         "schedule_headers": schedule_headers,
         "schedules": schedules_payload,
+        "renewal_headers": RENEWAL_HEADERS,
+        "renewals": renewals_payload,
         "monthly_matrix": monthly_matrix,
         "meta": {"year": year, "month": month, "exportedAt": datetime.datetime.now().isoformat()},
     }
@@ -842,7 +1005,8 @@ def push_to_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
             f"구글 시트 저장 완료! ({year}_월별수납금액표 · 임대현황 {counts.get('contracts', len(contracts_payload))}가구 · "
             f"수납이력 {counts.get('payments', len(payments_payload))}건 · "
             f"수리 {counts.get('repairs', len(repairs_payload))}건 · "
-            f"일정 {counts.get('schedules', len(schedules_payload))}건)",
+            f"일정 {counts.get('schedules', len(schedules_payload))}건 · "
+            f"재계약이력 {counts.get('renewals', len(renewals_payload))}건)",
         )
     except requests.Timeout:
         return False, "구글 시트 저장 시간 초과(30초). 잠시 후 다시 시도해 주세요."
@@ -866,6 +1030,7 @@ def pull_from_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
         repairs = data.get("repairs") or []
         schedules = data.get("schedules") or []
         brokers = data.get("brokers") or []
+        renewals = data.get("renewals") or []
         monthly_matrix = data.get("monthly_matrix") or []
         matrix_year = db.parse_int_safe(data.get("matrixYear")) or year
 
@@ -884,6 +1049,7 @@ def pull_from_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
             schedules_rows=schedules if schedules else None,
             monthly_matrix_rows=monthly_matrix if monthly_matrix else None,
             matrix_year=matrix_year,
+            renewals_rows=renewals if renewals else None,
         )
         now_str = data.get("syncedAt") or datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         db.set_setting("last_sync_at", now_str)
@@ -891,7 +1057,8 @@ def pull_from_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
         return (
             True,
             f"구글 시트 불러오기 완료! (업데이트 {res['updated']}가구 · 신규 {res['inserted']}가구 · "
-            f"수납반영 {res['payments_synced']}건 · 수리추가 {res['repairs_synced']}건 · 일정추가 {res['schedules_synced']}건)",
+            f"수납반영 {res['payments_synced']}건 · 수리추가 {res['repairs_synced']}건 · "
+            f"일정추가 {res['schedules_synced']}건 · 재계약이력 {res.get('renewals_synced', 0)}건)",
         )
     except requests.Timeout:
         return False, "구글 시트 불러오기 시간 초과(30초). 잠시 후 다시 시도해 주세요."
@@ -1058,5 +1225,112 @@ def save_primary_broker_urls_to_sheet(
         return True, f"구글 시트 '중개업소' 탭에 {data.get('updated', len(broker_updates))}곳 매물목록 URL 저장 완료!"
     except Exception as e:
         return False, f"구글 시트 저장 중 오류 발생: {e}"
+
+
+# ==============================================================================
+# 재계약이력(renewals) 구글 시트 전용 양방향 동기화
+# ==============================================================================
+MAX_SHEET_CELL_CHARS = 48000
+
+
+def renewal_row_to_sheet_dict(r: Dict[str, Any]) -> Dict[str, Any]:
+    att_data = str(r.get("attachment_data") or "")
+    if len(att_data) > MAX_SHEET_CELL_CHARS:
+        # 구글 시트 단일 셀 50,000자 제한 보호: 시트에는 메타 안내만 남기고 에러 방지
+        att_data = json.dumps(
+            [{"name": str(r.get("attachment_names") or ""), "oversized": True}],
+            ensure_ascii=False,
+        )
+    return {
+        "이력ID": str(r.get("history_id") or ""),
+        "동": str(r.get("dong") or ""),
+        "호수": str(r.get("room") or "").replace("호", "").strip(),
+        "임차인명": str(r.get("tenant_name") or ""),
+        "계약유형(정식재계약/약식문자연장)": str(r.get("contract_type") or "정식재계약"),
+        "이전만기일": str(r.get("prev_expiry_date") or ""),
+        "새시작일": str(r.get("new_start_date") or ""),
+        "새만기일": str(r.get("new_expiry_date") or ""),
+        "보증금": db.parse_int_safe(r.get("deposit", 0)),
+        "월세": db.parse_int_safe(r.get("rent", 0)),
+        "관리비": db.parse_int_safe(r.get("maintenance_fee", 0)),
+        "진행상태": str(r.get("progress_status") or "만기임박(협의전)"),
+        "약식문자내용": str(r.get("sms_content") or ""),
+        "첨부파일명": str(r.get("attachment_names") or ""),
+        "첨부파일데이터": att_data,
+        "임대차신고여부": str(r.get("report_status") or "미완료"),
+        "등록일시": str(r.get("created_at") or ""),
+    }
+
+
+def fetch_renewals_from_sheet(url: str) -> Tuple[bool, int, str]:
+    """구글 시트 '재계약이력' 탭을 읽어 로컬 SQLite renewals 테이블에 병합합니다."""
+    u = (url or "").strip()
+    if not u.startswith("https://script.google.com/"):
+        return False, 0, "Apps Script URL 미연결"
+    try:
+        resp = requests.get(u, params={"action": "renewals"}, timeout=15, allow_redirects=True)
+        ok, data, msg = _parse_apps_script_response(resp)
+        if not ok:
+            return False, 0, msg
+        rows = data.get("renewals") or []
+        cnt = db.sync_renewals_from_rows(rows)
+        return True, cnt, f"재계약이력 {cnt}건 동기화 완료"
+    except Exception as e:
+        return False, 0, f"재계약이력 불러오기 오류: {e}"
+
+
+def push_renewal_records_to_sheet(url: str, records: List[Dict[str, Any]]) -> Tuple[bool, str]:
+    """1건 또는 여러 건의 재계약이력을 구글 시트 '재계약이력' 탭에 즉시 누적/업데이트합니다."""
+    u = (url or "").strip()
+    if not u.startswith("https://script.google.com/"):
+        return True, "로컬 DB에 저장되었습니다. (구글 시트 URL 연결 시 시트에도 자동 저장)"
+    if not records:
+        return True, "저장할 이력이 없습니다."
+
+    sheet_rows = [renewal_row_to_sheet_dict(r) for r in records]
+    payload = {
+        "action": "upsert_renewal",
+        "renewals": sheet_rows,
+    }
+    try:
+        resp = requests.post(
+            u,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            timeout=25,
+            allow_redirects=True,
+        )
+        ok, data, msg = _parse_apps_script_response(resp)
+        if not ok:
+            return False, f"구글 시트 '재계약이력' 반영 실패: {msg}"
+        return True, f"구글 시트 '재계약이력' 탭에 {data.get('saved', len(sheet_rows))}건 저장 완료!"
+    except Exception as e:
+        return False, f"구글 시트 '재계약이력' 저장 중 오류: {e}"
+
+
+def delete_renewal_from_sheet(url: str, history_id: str) -> Tuple[bool, str]:
+    """구글 시트 '재계약이력' 탭에서 특정 이력ID 행을 삭제합니다."""
+    u = (url or "").strip()
+    if not u.startswith("https://script.google.com/"):
+        return True, "로컬 DB에서 삭제되었습니다."
+    payload = {
+        "action": "delete_renewal",
+        "history_id": str(history_id or "").strip(),
+    }
+    try:
+        resp = requests.post(
+            u,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            timeout=20,
+            allow_redirects=True,
+        )
+        ok, _, msg = _parse_apps_script_response(resp)
+        if not ok:
+            return False, f"시트 삭제 실패: {msg}"
+        return True, "구글 시트 '재계약이력'에서도 삭제 완료"
+    except Exception as e:
+        return False, f"시트 삭제 오류: {e}"
+
 
 

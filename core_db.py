@@ -122,6 +122,30 @@ def init_tables() -> None:
         )
         """
     )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS renewals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            history_id TEXT UNIQUE NOT NULL,
+            dong TEXT NOT NULL,
+            room TEXT NOT NULL,
+            tenant_name TEXT DEFAULT '',
+            contract_type TEXT DEFAULT '정식재계약',
+            prev_expiry_date TEXT DEFAULT '',
+            new_start_date TEXT DEFAULT '',
+            new_expiry_date TEXT DEFAULT '',
+            deposit INTEGER DEFAULT 0,
+            rent INTEGER DEFAULT 0,
+            maintenance_fee INTEGER DEFAULT 0,
+            progress_status TEXT DEFAULT '만기임박(협의전)',
+            sms_content TEXT DEFAULT '',
+            attachment_names TEXT DEFAULT '',
+            attachment_data TEXT DEFAULT '',
+            report_status TEXT DEFAULT '미완료',
+            created_at TEXT DEFAULT ''
+        )
+        """
+    )
 
     # 기존 contracts 테이블에 신규 컬럼 안전 추가 (기존 데이터 100% 보존)
     cur.execute("PRAGMA table_info(contracts)")
@@ -778,6 +802,193 @@ def delete_schedule(schedule_id: int) -> None:
 
 
 # ==============================================================================
+# 재계약 · 연장 누적 이력 (renewals) CRUD
+# ==============================================================================
+RENEWAL_STATUS_OPTIONS = [
+    "만기임박(협의전)",
+    "연장협의중",
+    "문자합의완료",
+    "계약서작성완료",
+    "임대차신고완료",
+]
+
+RENEWAL_TYPE_OPTIONS = [
+    "정식재계약",
+    "약식문자연장",
+]
+
+
+def _make_renewal_history_id(dong: str, room: str) -> str:
+    now_str = datetime.datetime.now().strftime("%Y%m%d%H%M%S%f")[:17]
+    d_clean = re.sub(r"[^A-Za-z0-9가-힣]", "", str(dong or "").strip()) or "X"
+    r_clean = re.sub(r"[^A-Za-z0-9]", "", str(room or "").replace("호", "").strip()) or "0"
+    return f"RN-{now_str}-{d_clean}-{r_clean}"
+
+
+def list_renewals(dong: Optional[str] = None, room: Optional[str] = None) -> List[Dict[str, Any]]:
+    conn = get_db()
+    if dong and room:
+        r_clean = str(room).replace("호", "").strip()
+        rows = conn.execute(
+            """
+            SELECT * FROM renewals
+            WHERE dong = ? AND REPLACE(room, '호', '') = ?
+            ORDER BY created_at DESC, id DESC
+            """,
+            (str(dong).strip(), r_clean),
+        ).fetchall()
+    elif dong:
+        rows = conn.execute(
+            "SELECT * FROM renewals WHERE dong = ? ORDER BY created_at DESC, id DESC",
+            (str(dong).strip(),),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM renewals ORDER BY created_at DESC, id DESC"
+        ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_latest_renewal_status_map() -> Dict[Tuple[str, str], Dict[str, Any]]:
+    """각 (동, 호수)별 최신 재계약/연장 이력 1건을 반환합니다."""
+    rows = list_renewals()
+    latest: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for r in rows:
+        key = (str(r.get("dong") or "").strip(), str(r.get("room") or "").replace("호", "").strip())
+        if key not in latest:
+            latest[key] = r
+    return latest
+
+
+def upsert_renewal(rec: Dict[str, Any]) -> Dict[str, Any]:
+    dong = str(rec.get("dong") or rec.get("동") or "").strip()
+    room = str(rec.get("room") or rec.get("호수") or "").replace("호", "").strip()
+    history_id = str(rec.get("history_id") or rec.get("이력ID") or "").strip()
+    if not history_id:
+        history_id = _make_renewal_history_id(dong, room)
+    created_at = str(rec.get("created_at") or rec.get("등록일시") or "").strip()
+    if not created_at:
+        created_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    tenant_name = str(rec.get("tenant_name") or rec.get("임차인명") or "").strip()
+    contract_type = str(
+        rec.get("contract_type")
+        or rec.get("계약유형(정식재계약/약식문자연장)")
+        or rec.get("계약유형")
+        or "정식재계약"
+    ).strip()
+    prev_expiry = str(rec.get("prev_expiry_date") or rec.get("이전만기일") or "").strip()
+    new_start = str(rec.get("new_start_date") or rec.get("새시작일") or "").strip()
+    new_expiry = str(rec.get("new_expiry_date") or rec.get("새만기일") or "").strip()
+    deposit = parse_int_safe(rec.get("deposit") if "deposit" in rec else rec.get("보증금", 0))
+    rent = parse_int_safe(rec.get("rent") if "rent" in rec else rec.get("월세", 0))
+    maint = parse_int_safe(rec.get("maintenance_fee") if "maintenance_fee" in rec else rec.get("관리비", 0))
+    progress = str(rec.get("progress_status") or rec.get("진행상태") or "만기임박(협의전)").strip()
+    if progress not in RENEWAL_STATUS_OPTIONS:
+        progress = "만기임박(협의전)"
+    sms_content = str(rec.get("sms_content") or rec.get("약식문자내용") or "")
+    att_names = str(rec.get("attachment_names") or rec.get("첨부파일명") or "").strip()
+    att_data = str(rec.get("attachment_data") or rec.get("첨부파일데이터") or "")
+    rep_stat = str(rec.get("report_status") or rec.get("임대차신고여부") or "미완료").strip()
+    if rep_stat not in ("미완료", "완료", "대상아님"):
+        rep_stat = "미완료"
+
+    conn = get_db()
+    conn.execute(
+        """
+        INSERT INTO renewals (
+            history_id, dong, room, tenant_name, contract_type,
+            prev_expiry_date, new_start_date, new_expiry_date,
+            deposit, rent, maintenance_fee, progress_status,
+            sms_content, attachment_names, attachment_data,
+            report_status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(history_id) DO UPDATE SET
+            dong = excluded.dong,
+            room = excluded.room,
+            tenant_name = excluded.tenant_name,
+            contract_type = excluded.contract_type,
+            prev_expiry_date = excluded.prev_expiry_date,
+            new_start_date = excluded.new_start_date,
+            new_expiry_date = excluded.new_expiry_date,
+            deposit = excluded.deposit,
+            rent = excluded.rent,
+            maintenance_fee = excluded.maintenance_fee,
+            progress_status = excluded.progress_status,
+            sms_content = excluded.sms_content,
+            attachment_names = excluded.attachment_names,
+            attachment_data = excluded.attachment_data,
+            report_status = excluded.report_status,
+            created_at = excluded.created_at
+        """,
+        (
+            history_id, dong, room, tenant_name, contract_type,
+            prev_expiry, new_start, new_expiry,
+            deposit, rent, maint, progress,
+            sms_content, att_names, att_data,
+            rep_stat, created_at,
+        ),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM renewals WHERE history_id = ?", (history_id,)).fetchone()
+    conn.close()
+    return dict(row) if row else {}
+
+
+def update_room_renewal_status(unit: Dict[str, Any], new_status: str) -> Dict[str, Any]:
+    """팝업 또는 카드에서 특정 호실의 진행상태를 즉시 변경하고 최신 이력 레코드를 반환합니다."""
+    dong = str(unit.get("dong") or "").strip()
+    room = str(unit.get("room") or "").replace("호", "").strip()
+    existing = list_renewals(dong, room)
+    if existing:
+        latest = dict(existing[0])
+        latest["progress_status"] = new_status
+        return upsert_renewal(latest)
+    return upsert_renewal(
+        {
+            "dong": dong,
+            "room": room,
+            "tenant_name": unit.get("tenant_name", ""),
+            "contract_type": "약식문자연장",
+            "prev_expiry_date": unit.get("expiry_date", ""),
+            "new_start_date": unit.get("start_date", ""),
+            "new_expiry_date": unit.get("expiry_date", ""),
+            "deposit": unit.get("deposit", 0),
+            "rent": unit.get("rent", 0),
+            "maintenance_fee": unit.get("maintenance_fee", 0),
+            "progress_status": new_status,
+            "sms_content": f"[진행상태 변경] {new_status}",
+            "attachment_names": "",
+            "attachment_data": "",
+            "report_status": unit.get("report_status", "미완료"),
+        }
+    )
+
+
+def delete_renewal(history_id: str) -> None:
+    conn = get_db()
+    conn.execute("DELETE FROM renewals WHERE history_id = ?", (str(history_id or "").strip(),))
+    conn.commit()
+    conn.close()
+
+
+def sync_renewals_from_rows(renewal_rows: List[Dict[str, Any]]) -> int:
+    """구글 시트 '재계약이력' 탭 행들을 로컬 SQLite renewals 테이블에 안전 병합합니다."""
+    if not renewal_rows:
+        return 0
+    cnt = 0
+    for rr in renewal_rows:
+        dong = str(rr.get("동") or rr.get("dong") or "").strip()
+        room = str(rr.get("호수") or rr.get("room") or "").replace("호", "").strip()
+        if not dong or not room:
+            continue
+        upsert_renewal(rr)
+        cnt += 1
+    return cnt
+
+
+# ==============================================================================
 # 전체 테이블 스냅샷 / 복원 (구글 시트 & CSV 백업용)
 # ==============================================================================
 def get_all_payments() -> List[Dict[str, Any]]:
@@ -829,6 +1040,7 @@ def restore_contracts_and_optional_tables(
     schedules_rows: Optional[List[Dict[str, Any]]] = None,
     monthly_matrix_rows: Optional[List[Dict[str, Any]]] = None,
     matrix_year: Optional[int] = None,
+    renewals_rows: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, int]:
     """CSV 또는 구글 시트에서 가져온 데이터를 기존 DB에 안전하게 병합/복원합니다."""
     create_db_safety_snapshot()
@@ -1120,10 +1332,14 @@ def restore_contracts_and_optional_tables(
 
     conn.commit()
     conn.close()
+
+    renewals_synced = sync_renewals_from_rows(renewals_rows or [])
+
     return {
         "updated": updated,
         "inserted": inserted,
         "payments_synced": payments_synced,
         "repairs_synced": repairs_synced,
         "schedules_synced": schedules_synced,
+        "renewals_synced": renewals_synced,
     }

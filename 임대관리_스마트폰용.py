@@ -17,11 +17,14 @@ if BASE_DIR not in sys.path:
 import core_db as db
 import core_law as law_mod
 import core_refs as refs_mod
+import core_renewals as renewals_mod
 import core_sync as sync_mod
 
-# Streamlit Cloud 핫리로드 시 이전 core_sync 모듈 캐시로 인한 AttributeError 방지
-if getattr(sync_mod, "SYNC_VER", "") != "6.2":
+# Streamlit Cloud 핫리로드 시 이전 모듈 캐시로 인한 AttributeError 방지
+if getattr(sync_mod, "SYNC_VER", "") != "7.0":
+    db = importlib.reload(db)
     sync_mod = importlib.reload(sync_mod)
+    renewals_mod = importlib.reload(renewals_mod)
 
 # ==============================================================================
 # 0. 페이지 설정 (데스크탑 와이드 자동 적응 · 모바일 사이드바 자동 접힘)
@@ -52,9 +55,13 @@ if "law_query" not in st.session_state:
 if "law_target" not in st.session_state:
     st.session_state["law_target"] = "law"
 if "sidebar_view" not in st.session_state:
-    st.session_state["sidebar_view"] = "main"  # "main" | "table" | "add"
+    st.session_state["sidebar_view"] = "main"  # "main" | "table" | "add" | "renewal"
 if "fullscreen_ref" not in st.session_state:
     st.session_state["fullscreen_ref"] = None  # None | "brokerage_fee" | "small_tenant"
+if "open_renewal_dialog" not in st.session_state:
+    st.session_state["open_renewal_dialog"] = False
+if "renewal_dialog_auto_shown" not in st.session_state:
+    st.session_state["renewal_dialog_auto_shown"] = False
 
 
 def get_secret_apps_script_url() -> str:
@@ -76,12 +83,22 @@ def get_active_apps_script_url() -> str:
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def load_primary_brokers_cached(script_url: str, cache_ver: str = "6.2") -> List[Dict[str, str]]:
+def load_primary_brokers_cached(script_url: str, cache_ver: str = "7.0") -> List[Dict[str, str]]:
     return sync_mod.fetch_primary_brokers(script_url)
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def hydrate_renewals_cached(script_url: str, cache_ver: str = "7.0") -> Tuple[bool, int]:
+    """Streamlit Cloud 재부팅 시에도 구글 시트 '재계약이력' 탭 데이터를 자동으로 내장 DB에 복원합니다."""
+    if not script_url:
+        return False, 0
+    ok, cnt, _ = sync_mod.fetch_renewals_from_sheet(script_url)
+    return ok, cnt
 
 
 def _clear_broker_form_state() -> None:
     load_primary_brokers_cached.clear()
+    hydrate_renewals_cached.clear()
     for _k in list(st.session_state.keys()):
         if str(_k).startswith("broker_url_input_"):
             st.session_state.pop(_k, None)
@@ -1058,6 +1075,15 @@ with st.sidebar:
         st.session_state["fullscreen_ref"] = None
         st.session_state["sidebar_view"] = "add"
         st.rerun()
+    if st.button(
+        "🔄 재계약·연장 관리",
+        type="primary" if (cur_view == "renewal" and not cur_fs) else "secondary",
+        use_container_width=True,
+        key="nav_view_renewal",
+    ):
+        st.session_state["fullscreen_ref"] = None
+        st.session_state["sidebar_view"] = "renewal"
+        st.rerun()
 
     st.divider()
 
@@ -1214,8 +1240,11 @@ with st.sidebar:
 # 데이터 로드 (사이드바 연/월 반영)
 sel_year = int(st.session_state["sel_year"])
 sel_month = int(st.session_state["sel_month"])
+if active_script_url:
+    hydrate_renewals_cached(active_script_url)
 units = db.get_contracts_with_status(sel_year, sel_month)
 metrics = db.compute_dashboard_metrics(units)
+expiring_90_units = renewals_mod.get_expiring_units_90d(units)
 
 with st.sidebar:
     st.divider()
@@ -1260,6 +1289,53 @@ if fullscreen_ref == "brokerage_fee":
     st.stop()
 elif fullscreen_ref == "small_tenant":
     refs_mod.render_small_tenant_fullscreen()
+    st.stop()
+
+# 만기 90일 이내(D-90 ~ 만기초과) 호실 존재 시 첫 접속 1회 자동 팝업
+if (
+    expiring_90_units
+    and not st.session_state.get("renewal_dialog_auto_shown", False)
+):
+    st.session_state["renewal_dialog_auto_shown"] = True
+    st.session_state["open_renewal_dialog"] = True
+
+if st.session_state.get("open_renewal_dialog", False):
+    st.session_state["open_renewal_dialog"] = False
+    renewals_mod.show_renewal_status_dialog(
+        units,
+        active_script_url,
+        clear_caches_fn=_clear_broker_form_state,
+    )
+
+# 대시보드 상단 재계약 일정·진행현황 바로가기 바 (재계약 관리 화면 제외, 해당 화면에 전용 바 있음)
+if active_view != "renewal":
+    al_c1, al_c2 = st.columns([2.2, 1.0])
+    with al_c1:
+        if st.button(
+            f"🔔 재계약 일정·진행현황 (만기임박 {len(expiring_90_units)}건)",
+            type="primary" if expiring_90_units else "secondary",
+            use_container_width=True,
+            key="top_open_renewal_dlg",
+        ):
+            st.session_state["open_renewal_dialog"] = True
+            st.rerun()
+    with al_c2:
+        if st.button(
+            "🔄 재계약·연장 관리",
+            use_container_width=True,
+            key="top_go_renewal_view",
+        ):
+            st.session_state["sidebar_view"] = "renewal"
+            st.rerun()
+
+if active_view == "renewal":
+    renewals_mod.render_renewal_management_view(
+        units=units,
+        sel_year=sel_year,
+        sel_month=sel_month,
+        active_script_url=active_script_url,
+        clear_caches_fn=_clear_broker_form_state,
+    )
     st.stop()
 
 if active_view == "table":
@@ -1644,6 +1720,13 @@ def render_unit_card(u: Dict[str, Any]) -> None:
                 st.success(f"{e_dong} {e_room}호 저장 완료!")
                 st.rerun()
 
+        if st.button(f"🔄 {u['room_label']} 재계약·연장 이력/등록 바로가기", key=f"go_rn_card_{cid}", use_container_width=True):
+            st.session_state["renewal_selected_dong"] = u["dong"]
+            st.session_state["renewal_selected_room"] = u["room"]
+            st.session_state["sidebar_view"] = "renewal"
+            st.session_state["fullscreen_ref"] = None
+            st.rerun()
+
         if st.button(f"🗑️ {u['room_label']} 삭제", key=f"del_c_{cid}"):
             st.session_state[f"confirm_del_{cid}"] = True
         if st.session_state.get(f"confirm_del_{cid}"):
@@ -1869,14 +1952,30 @@ with tab_repairs:
     )
 
     with st.expander("➕ 새 수리·보수 내역 등록", expanded=False):
-        with st.form("add_repair_form"):
+        r_dong_opts = renewals_mod.get_dong_options(units) + ["공통"]
+        r_dong = st.selectbox("동 선택 (선택 시 해당 동 호실 자동 연동)", r_dong_opts, key="rep_dong_linked")
+        if r_dong == "공통":
+            r_room_codes = ["공통"]
+            r_room_lbls = {"공통": "공통 (건물 전체)"}
+        else:
+            r_dong_units = renewals_mod.get_sorted_rooms_for_dong(units, r_dong)
+            r_room_codes = ["공통"] + [str(u["room"]).replace("호", "").strip() for u in r_dong_units]
+            r_room_lbls = {"공통": f"{r_dong} 공통"}
+            for u in r_dong_units:
+                rc = str(u["room"]).replace("호", "").strip()
+                r_room_lbls[rc] = renewals_mod.format_room_option_label(u)
+
+        with st.form(f"add_repair_form_{r_dong}"):
             rc1, rc2 = st.columns(2)
             with rc1:
-                r_dong = st.selectbox("동", ["A동", "B동", "공통"])
+                r_room = st.selectbox(
+                    "호실 선택",
+                    r_room_codes,
+                    format_func=lambda x: r_room_lbls.get(x, f"{x}호"),
+                )
                 r_date = st.date_input("수리일자", value=today)
                 r_cat = st.selectbox("분류", ["보수공사/수리", "배관/누수", "전기/조명", "도배/장판", "가전/보일러", "기타"])
             with rc2:
-                r_room = st.text_input("호수", value="공통", placeholder="예: 201 또는 공통")
                 r_cost = st.number_input("비용 (원)", min_value=0, step=10000, value=0)
                 r_title = st.text_input("제목", placeholder="예: 싱크대 수전 교체")
             r_desc = st.text_area("상세 내역 및 업체 연락처", height=75)
@@ -1948,13 +2047,29 @@ with tab_cal:
     st.caption(f"연동 구글 캘린더 계정: **{pro_email}**")
 
     with st.expander("➕ 새 일정 등록", expanded=False):
-        with st.form("add_sched_form"):
+        s_dong_opts = ["공통"] + renewals_mod.get_dong_options(units)
+        s_dong = st.selectbox("동 선택 (선택 시 해당 동 호실 자동 연동)", s_dong_opts, key="sched_dong_linked")
+        if s_dong == "공통":
+            s_room_codes = ["공통"]
+            s_room_lbls = {"공통": "공통 (건물 전체)"}
+        else:
+            s_dong_units = renewals_mod.get_sorted_rooms_for_dong(units, s_dong)
+            s_room_codes = ["공통"] + [str(u["room"]).replace("호", "").strip() for u in s_dong_units]
+            s_room_lbls = {"공통": f"{s_dong} 공통"}
+            for u in s_dong_units:
+                rc = str(u["room"]).replace("호", "").strip()
+                s_room_lbls[rc] = renewals_mod.format_room_option_label(u)
+
+        with st.form(f"add_sched_form_{s_dong}"):
             sc1, sc2 = st.columns(2)
             with sc1:
-                s_dong = st.selectbox("동", ["공통", "A동", "B동"])
+                s_room = st.selectbox(
+                    "호실 선택",
+                    s_room_codes,
+                    format_func=lambda x: s_room_lbls.get(x, f"{x}호"),
+                )
                 s_date = st.date_input("일정 날짜", value=today)
             with sc2:
-                s_room = st.text_input("호수", value="공통")
                 s_title = st.text_input("일정 제목", placeholder="예: A동 203호 재계약 미팅")
             s_desc = st.text_area("상세 메모", height=70)
             if st.form_submit_button("💾 일정 저장", type="primary", use_container_width=True):
