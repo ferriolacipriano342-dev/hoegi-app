@@ -20,7 +20,7 @@ try:
 except Exception:
     HAS_PIL = False
 
-RENEWALS_VER = "7.2"
+RENEWALS_VER = "8.0"
 
 COMPLETED_RENEWAL_STATUSES = {
     "문자합의완료",
@@ -450,7 +450,7 @@ def _format_diff_badge(new_val: int, prev_val: int) -> str:
 # ==============================================================================
 # 4. 재계약 일정 및 진행현황 팝업 (@st.dialog)
 # ==============================================================================
-@st.dialog("🔔 재계약 일정 · 진행현황", width="large")
+@st.dialog("재계약 일정 · 진행현황 (만기임박)", width="large")
 def show_renewal_status_dialog(
     units: List[Dict[str, Any]],
     active_script_url: str,
@@ -565,6 +565,7 @@ def show_renewal_status_dialog(
                     st.session_state["renewal_selected_room"] = u["room"]
                     st.session_state["sidebar_view"] = "renewal"
                     st.session_state["fullscreen_ref"] = None
+                    st.session_state["active_dialog"] = None
                     st.session_state["open_renewal_dialog"] = False
                     st.rerun()
             st.markdown('<hr style="margin:6px 0; border:none; border-top:1px solid #e2e8f0;" />', unsafe_allow_html=True)
@@ -594,14 +595,251 @@ def show_renewal_status_dialog(
                 st.cache_data.clear()
                 if clear_caches_fn:
                     clear_caches_fn()
+                st.session_state["active_dialog"] = None
                 st.session_state["open_renewal_dialog"] = False
                 st.rerun()
     with act_r:
-        if st.button("🔄 재계약·연장 관리로 이동", use_container_width=True, key="dlg_go_renewal"):
+        if st.button("재계약·연장 관리로 이동", use_container_width=True, key="dlg_go_renewal"):
             st.session_state["sidebar_view"] = "renewal"
             st.session_state["fullscreen_ref"] = None
+            st.session_state["active_dialog"] = None
             st.session_state["open_renewal_dialog"] = False
             st.rerun()
+
+
+# ==============================================================================
+# 4-B. 최근 재계약 · 연장 전용 조회 팝업 (@st.dialog, 최신일 순)
+# ==============================================================================
+@st.dialog("최근 재계약 · 연장 내역", width="large")
+def show_recent_renewals_dialog(
+    units: List[Dict[str, Any]],
+    active_script_url: str = "",
+) -> None:
+    all_rows = db.list_renewals()
+    # 최근 등록일시(동일 시 새 계약 시작일) 기준 내림차순 정렬
+    all_rows.sort(
+        key=lambda r: (
+            str(r.get("created_at") or ""),
+            str(r.get("new_start_date") or ""),
+            int(r.get("id") or 0),
+        ),
+        reverse=True,
+    )
+
+    formal_cnt = sum(1 for r in all_rows if "정식" in str(r.get("contract_type") or ""))
+    sms_cnt = len(all_rows) - formal_cnt
+    rep_done_cnt = sum(1 for r in all_rows if str(r.get("report_status") or "") == "완료")
+
+    st.markdown(
+        f'<div style="display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:8px; margin-bottom:10px;">'
+        f'<div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:8px 10px; text-align:center;">'
+        f'<div style="font-size:0.72rem; color:#64748B; font-weight:700;">전체 누적</div>'
+        f'<div style="font-size:1.1rem; color:#0F172A; font-weight:800;">{len(all_rows)}건</div></div>'
+        f'<div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:8px 10px; text-align:center;">'
+        f'<div style="font-size:0.72rem; color:#64748B; font-weight:700;">정식 재계약</div>'
+        f'<div style="font-size:1.1rem; color:#1D4ED8; font-weight:800;">{formal_cnt}건</div></div>'
+        f'<div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:8px 10px; text-align:center;">'
+        f'<div style="font-size:0.72rem; color:#64748B; font-weight:700;">약식 문자연장</div>'
+        f'<div style="font-size:1.1rem; color:#B45309; font-weight:800;">{sms_cnt}건</div></div>'
+        f'<div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:8px 10px; text-align:center;">'
+        f'<div style="font-size:0.72rem; color:#64748B; font-weight:700;">임대차신고 완료</div>'
+        f'<div style="font-size:1.1rem; color:#047857; font-weight:800;">{rep_done_cnt}건</div></div>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+    if not all_rows:
+        st.info("아직 등록된 재계약·연장 이력이 없습니다. [재계약·연장 관리] 화면에서 첫 이력을 등록해 보세요.")
+        if st.button("재계약·연장 관리 화면 열기", type="primary", use_container_width=True, key="rr_empty_go"):
+            st.session_state["sidebar_view"] = "renewal"
+            st.session_state["active_dialog"] = None
+            st.rerun()
+        return
+
+    flt = st.radio(
+        "유형 필터",
+        ["전체", "정식재계약", "약식문자연장", "신고 미완료"],
+        horizontal=True,
+        label_visibility="collapsed",
+        key="dlg_rr_filter",
+    )
+    filtered = []
+    for r in all_rows:
+        ct = str(r.get("contract_type") or "")
+        if flt == "정식재계약" and "정식" not in ct:
+            continue
+        if flt == "약식문자연장" and ("약식" not in ct and "문자" not in ct):
+            continue
+        if flt == "신고 미완료" and str(r.get("report_status") or "미완료") != "미완료":
+            continue
+        filtered.append(r)
+
+    st.markdown(
+        '<div style="display:grid; grid-template-columns:0.85fr 1.15fr 0.7fr 1.6fr 1.15fr 1.25fr 0.6fr; '
+        'gap:6px; padding:6px 10px; background:#F1F5F9; border:1px solid #E2E8F0; border-radius:6px; '
+        'font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:4px;">'
+        '<span>등록일</span><span>동·호수 / 임차인</span><span>유형</span>'
+        '<span>변경 계약기간</span><span>보증금 / 월세</span><span>진행상태 · 신고</span><span style="text-align:center;">이동</span>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+    with st.container(height=400):
+        if not filtered:
+            st.info("선택한 조건에 해당하는 재계약 이력이 없습니다.")
+        for idx, r in enumerate(filtered):
+            reg_d = str(r.get("created_at") or "")[:10] or "-"
+            dong_s = str(r.get("dong") or "").strip()
+            room_s = str(r.get("room") or "").replace("호", "").strip()
+            tname_s = str(r.get("tenant_name") or "").strip()
+            ct_raw = str(r.get("contract_type") or "정식재계약")
+            ct_short = "약식" if ("약식" in ct_raw or "문자" in ct_raw) else "정식"
+            ct_bg = "#FEF3C7" if ct_short == "약식" else "#EFF6FF"
+            ct_fg = "#92400E" if ct_short == "약식" else "#1E40AF"
+            period_s = f"{r.get('new_start_date') or '-'} ~ {r.get('new_expiry_date') or '-'}"
+            fin_s = f"{db.format_man_short(r.get('deposit', 0))} / 월 {db.format_man_short(r.get('rent', 0))}"
+            prog_s = str(r.get("progress_status") or "만기임박(협의전)")
+            rep_s = str(r.get("report_status") or "미완료")
+            rep_fg = "#047857" if rep_s == "완료" else "#B45309"
+
+            col_row, col_btn = st.columns([6.4, 0.9])
+            with col_row:
+                st.markdown(
+                    f'<div style="display:grid; grid-template-columns:0.85fr 1.15fr 0.7fr 1.6fr 1.15fr 1.25fr; '
+                    f'gap:6px; align-items:center; padding:7px 8px; background:#FFFFFF; '
+                    f'border:1px solid #E2E8F0; border-radius:8px; font-size:0.8rem; color:#0F172A;">'
+                    f'<span style="color:#475569; font-variant-numeric:tabular-nums;">{html_lib.escape(reg_d)}</span>'
+                    f'<span><b>{html_lib.escape(dong_s)} {html_lib.escape(room_s)}호</b> '
+                    f'<span style="color:#475569;">{html_lib.escape(tname_s)}</span></span>'
+                    f'<span><span style="background:{ct_bg}; color:{ct_fg}; padding:2px 7px; border-radius:999px; font-size:0.72rem; font-weight:700;">{ct_short}</span></span>'
+                    f'<span style="font-variant-numeric:tabular-nums; font-weight:600;">{html_lib.escape(period_s)}</span>'
+                    f'<span style="font-variant-numeric:tabular-nums;">{html_lib.escape(fin_s)}</span>'
+                    f'<span>{_status_pill_html(prog_s)} '
+                    f'<span style="font-size:0.72rem; font-weight:700; color:{rep_fg};">({html_lib.escape(rep_s)})</span></span>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+            with col_btn:
+                if st.button("이동", key=f"rr_go_{idx}_{r.get('history_id', idx)}", use_container_width=True):
+                    st.session_state["renewal_selected_dong"] = dong_s
+                    st.session_state["renewal_selected_room"] = room_s
+                    st.session_state["sidebar_view"] = "renewal"
+                    st.session_state["fullscreen_ref"] = None
+                    st.session_state["active_dialog"] = None
+                    st.rerun()
+
+
+# ==============================================================================
+# 4-C. 최근 신규계약 전용 조회 팝업 (@st.dialog, 계약시작일 최신순)
+# ==============================================================================
+@st.dialog("최근 신규계약 현황", width="large")
+def show_recent_new_contracts_dialog(units: List[Dict[str, Any]]) -> None:
+    renewal_map = db.get_latest_renewal_status_map()
+    occupied = [u for u in units if not u.get("is_vacant")]
+
+    enriched_rows = []
+    for u in occupied:
+        rk = (str(u.get("dong") or "").strip(), str(u.get("room") or "").replace("호", "").strip())
+        has_rn = rk in renewal_map
+        start_dt = db.parse_date_safe(u.get("start_date", ""))
+        enriched_rows.append(
+            {
+                **u,
+                "is_pure_new": not has_rn,
+                "start_dt_obj": start_dt,
+            }
+        )
+
+    # 계약시작일 내림차순 (시작일 있는 최신 계약 우선, 미입력은 하단)
+    enriched_rows.sort(
+        key=lambda x: (
+            0 if x["start_dt_obj"] is not None else 1,
+            -(x["start_dt_obj"].toordinal()) if x["start_dt_obj"] is not None else 0,
+            x["dong"],
+            _room_sort_key(x),
+        )
+    )
+
+    pure_cnt = sum(1 for x in enriched_rows if x["is_pure_new"])
+    with_date_cnt = sum(1 for x in enriched_rows if x["start_dt_obj"] is not None)
+
+    st.markdown(
+        f'<div style="display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:8px; margin-bottom:10px;">'
+        f'<div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:8px 10px; text-align:center;">'
+        f'<div style="font-size:0.72rem; color:#64748B; font-weight:700;">입주 계약 전체</div>'
+        f'<div style="font-size:1.1rem; color:#0F172A; font-weight:800;">{len(enriched_rows)}호</div></div>'
+        f'<div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:8px 10px; text-align:center;">'
+        f'<div style="font-size:0.72rem; color:#64748B; font-weight:700;">순수 신규계약</div>'
+        f'<div style="font-size:1.1rem; color:#1D4ED8; font-weight:800;">{pure_cnt}호</div></div>'
+        f'<div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:8px 10px; text-align:center;">'
+        f'<div style="font-size:0.72rem; color:#64748B; font-weight:700;">시작일 등록 호실</div>'
+        f'<div style="font-size:1.1rem; color:#047857; font-weight:800;">{with_date_cnt}호</div></div>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+    flt_mode = st.radio(
+        "조회 기준",
+        ["전체 최신 계약순", "순수 신규계약만"],
+        horizontal=True,
+        label_visibility="collapsed",
+        key="dlg_new_filter",
+    )
+    shown = [x for x in enriched_rows if (flt_mode == "전체 최신 계약순" or x["is_pure_new"])]
+
+    st.markdown(
+        '<div style="display:grid; grid-template-columns:1.05fr 1.15fr 0.95fr 1.55fr 0.95fr 0.6fr; '
+        'gap:6px; padding:6px 10px; background:#F1F5F9; border:1px solid #E2E8F0; border-radius:6px; '
+        'font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:4px;">'
+        '<span>계약시작일</span><span>동·호수 / 임차인</span><span>계약만기일</span>'
+        '<span>보증금 / 월세 / 관리비</span><span>임대차신고</span><span style="text-align:center;">이동</span>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+    with st.container(height=400):
+        if not shown:
+            st.info("표시할 계약 내역이 없습니다.")
+        for u in shown:
+            st_date_s = str(u.get("start_date") or "").strip() or "미입력"
+            exp_date_s = str(u.get("expiry_date") or "").strip() or "미입력"
+            kind_tag = (
+                '<span style="background:#EFF6FF; color:#1D4ED8; padding:1px 6px; border-radius:999px; font-size:0.68rem; font-weight:700; margin-left:4px;">신규</span>'
+                if u["is_pure_new"]
+                else '<span style="background:#F1F5F9; color:#475569; padding:1px 6px; border-radius:999px; font-size:0.68rem; font-weight:700; margin-left:4px;">연장</span>'
+            )
+            fin_s = (
+                f"{db.format_man_short(u['deposit'])} / "
+                f"월 {db.format_man_short(u['rent'])} / "
+                f"관 {db.format_man_short(u['maintenance_fee'])}"
+            )
+            rep_s = str(u.get("report_status") or "미완료")
+            rep_bg = "#ECFDF5" if rep_s == "완료" else ("#F1F5F9" if rep_s == "대상아님" else "#FEF3C7")
+            rep_fg = "#047857" if rep_s == "완료" else ("#475569" if rep_s == "대상아님" else "#92400E")
+
+            col_row, col_btn = st.columns([5.9, 0.85])
+            with col_row:
+                st.markdown(
+                    f'<div style="display:grid; grid-template-columns:1.05fr 1.15fr 0.95fr 1.55fr 0.95fr; '
+                    f'gap:6px; align-items:center; padding:7px 8px; background:#FFFFFF; '
+                    f'border:1px solid #E2E8F0; border-radius:8px; font-size:0.8rem; color:#0F172A;">'
+                    f'<span style="font-variant-numeric:tabular-nums; font-weight:700;">{html_lib.escape(st_date_s)}{kind_tag}</span>'
+                    f'<span><b>{html_lib.escape(u["room_label"])}</b> '
+                    f'<span style="color:#475569;">{html_lib.escape(u["tenant_name"])}</span></span>'
+                    f'<span style="color:#475569; font-variant-numeric:tabular-nums;">{html_lib.escape(exp_date_s)}</span>'
+                    f'<span style="font-variant-numeric:tabular-nums;">{html_lib.escape(fin_s)}</span>'
+                    f'<span><span style="background:{rep_bg}; color:{rep_fg}; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:700;">{html_lib.escape(rep_s)}</span></span>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+            with col_btn:
+                if st.button("이동", key=f"new_go_{u['dong']}_{u['room']}", use_container_width=True):
+                    st.session_state["renewal_selected_dong"] = u["dong"]
+                    st.session_state["renewal_selected_room"] = u["room"]
+                    st.session_state["sidebar_view"] = "renewal"
+                    st.session_state["fullscreen_ref"] = None
+                    st.session_state["active_dialog"] = None
+                    st.rerun()
 
 
 # ==============================================================================
@@ -614,50 +852,6 @@ def render_renewal_management_view(
     active_script_url: str,
     clear_caches_fn: Optional[Callable[[], None]] = None,
 ) -> None:
-    latest_map = db.get_latest_renewal_status_map()
-    expiring_90 = get_expiring_units_90d(units, latest_map)
-
-    st.markdown(
-        '<div class="view-banner">'
-        '<div>'
-        '<div class="view-banner-title">🔄 호실별 재계약 · 연장 누적 관리</div>'
-        '<div class="view-banner-sub">'
-        '동·호실별 과거~현재 재계약서(PDF·사진)와 약식 문자·카톡 연장 합의를 한곳에 누적 저장하고 구글 시트 [재계약이력] 탭과 자동 동기화합니다.'
-        '</div>'
-        '</div>'
-        '</div>',
-        unsafe_allow_html=True,
-    )
-
-    nav_c1, nav_c2, nav_c3 = st.columns([1.0, 1.35, 1.05])
-    with nav_c1:
-        if st.button("← 기본 대시보드로", use_container_width=True, key="back_from_renewal"):
-            st.session_state["sidebar_view"] = "main"
-            st.rerun()
-    with nav_c2:
-        if st.button(
-            f"🔔 재계약 일정·진행현황 (만기임박 {len(expiring_90)}건)",
-            type="primary",
-            use_container_width=True,
-            key="open_dlg_from_renewal",
-        ):
-            st.session_state["open_renewal_dialog"] = True
-            st.rerun()
-    with nav_c3:
-        if st.button("☁️ 시트 재계약이력 새로고침", use_container_width=True, key="sync_renewals_btn"):
-            if not active_script_url:
-                st.warning("구글 시트 Apps Script URL이 연결되어 있지 않습니다.")
-            else:
-                with st.spinner("구글 시트 [재계약이력] 불러오는 중..."):
-                    ok_r, cnt_r, msg_r = sync_mod.fetch_renewals_from_sheet(active_script_url)
-                if clear_caches_fn:
-                    clear_caches_fn()
-                if ok_r:
-                    st.success(msg_r)
-                    st.rerun()
-                else:
-                    st.error(msg_r)
-
     flash_msg = st.session_state.pop("rn_flash_msg", "")
     if flash_msg:
         st.success(flash_msg)
@@ -672,10 +866,10 @@ def render_renewal_management_view(
     if cur_dong not in dong_opts:
         cur_dong = dong_opts[0]
 
-    sel_c1, sel_c2 = st.columns([1.0, 2.0])
+    sel_c1, sel_c2 = st.columns([1.0, 2.2])
     with sel_c1:
         chosen_dong = st.selectbox(
-            "🏢 동 선택",
+            "동 선택",
             dong_opts,
             index=dong_opts.index(cur_dong),
             key="rn_dong_select",
@@ -695,7 +889,7 @@ def render_renewal_management_view(
 
     with sel_c2:
         chosen_room = st.selectbox(
-            f"🚪 {chosen_dong} 호실 선택 (전체 {len(dong_units)}호실 · 오름차순)",
+            f"{chosen_dong} 호실 선택 (전체 {len(dong_units)}호실 · 오름차순)",
             room_codes,
             index=room_codes.index(cur_room),
             format_func=lambda r: room_label_map.get(r, f"{r}호"),
@@ -715,7 +909,7 @@ def render_renewal_management_view(
         else "만기임박(협의전)"
     )
 
-    # 선택 호실 현재 계약 요약 카드
+    # 선택 호실 컴팩트 4단 가로형 KPI 바 ([보증금] | [월세·관리비] | [현재 계약기간] | [진행상태·신고여부])
     phone_str = str(selected_unit.get("phone") or "").strip()
     quick_contact_html = ""
     if phone_str:
@@ -725,9 +919,9 @@ def render_renewal_management_view(
             f"계약 만기({selected_unit['expiry_date'] or '예정'}) 관련 재계약/연장 조건 협의를 위해 연락드립니다."
         )
         quick_contact_html = (
-            f'<div class="quick-link-row">'
-            f'<a class="qlink qlink-call" href="tel:{clean_p}">📞 {html_lib.escape(phone_str)}</a>'
-            f'<a class="qlink qlink-sms" href="sms:{clean_p}?body={urllib.parse.quote(sms_tmpl)}">💬 연장 협의 문자 보내기</a>'
+            f'<div style="display:flex; gap:6px; flex-wrap:wrap;">'
+            f'<a class="qlink qlink-call" href="tel:{clean_p}">전화 {html_lib.escape(phone_str)}</a>'
+            f'<a class="qlink qlink-sms" href="sms:{clean_p}?body={urllib.parse.quote(sms_tmpl)}">연장 협의 문자</a>'
             f'</div>'
         )
 
@@ -736,41 +930,58 @@ def render_renewal_management_view(
     if exp_state == "extended":
         exp_pill_html = f'<span class="pill pill-exp-ext">{html_lib.escape(exp_badge)}</span>'
     elif exp_state in ("expired", "soon"):
-        exp_pill_html = f'<span class="pill pill-exp-red">⏰ {html_lib.escape(exp_badge)}</span>'
+        exp_pill_html = f'<span class="pill pill-exp-red">{html_lib.escape(exp_badge)}</span>'
     else:
-        exp_pill_html = f'<span class="pill pill-exp-ok">📅 {html_lib.escape(exp_badge)}</span>'
+        exp_pill_html = f'<span class="pill pill-exp-ok">{html_lib.escape(exp_badge)}</span>'
+
+    rep_st = selected_unit["report_status"]
+    rep_pill_cls = "pill-rep-done" if rep_st == "완료" else ("pill-rep-na" if rep_st == "대상아님" else "pill-rep-miss")
 
     st.markdown(
-        f'<div class="unit-card" style="--card-accent:#2563eb; background:#f8fbff;">'
-        f'<div class="unit-head">'
-        f'<div class="unit-title">{html_lib.escape(selected_unit["room_label"])}'
-        f'<span class="unit-tenant">{html_lib.escape(selected_unit["tenant_name"])}</span></div>'
-        f'<div class="pill-row">'
-        f'{_status_pill_html(cur_prog)}'
+        f'<div class="erp-unit-shell">'
+        f'<div class="erp-unit-shell-top">'
+        f'<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">'
+        f'<span class="erp-unit-shell-title">{html_lib.escape(selected_unit["room_label"])}'
+        f'<span class="erp-unit-shell-tenant">{html_lib.escape(selected_unit["tenant_name"])}</span></span>'
         f'{exp_pill_html}'
-        f'<span class="pill pill-rep-done">신고: {html_lib.escape(selected_unit["report_status"])}</span>'
-        f'</div>'
-        f'</div>'
-        f'<div class="unit-meta-grid">'
-        f'<div class="unit-meta-item"><span class="unit-meta-k">현재 보증금</span>'
-        f'<span class="unit-meta-v">{db.format_manwon(selected_unit["deposit"])} ({db.format_won(selected_unit["deposit"])})</span></div>'
-        f'<div class="unit-meta-item"><span class="unit-meta-k">현재 월세 / 관리비</span>'
-        f'<span class="unit-meta-v">월 {db.format_manwon(selected_unit["rent"])} + 관 {db.format_manwon(selected_unit["maintenance_fee"])}</span></div>'
-        f'<div class="unit-meta-item" style="grid-column: span 2;"><span class="unit-meta-k">현재 계약기간 (시작일 ~ 만기일)</span>'
-        f'<span class="unit-meta-v">{html_lib.escape(selected_unit["start_date"] or "미입력")} ~ {html_lib.escape(selected_unit["expiry_date"] or "미입력")}</span></div>'
         f'</div>'
         f'{quick_contact_html}'
+        f'</div>'
+        f'<div class="erp-kpi4">'
+        f'<div class="erp-kpi4-cell">'
+        f'<div class="erp-kpi4-k">보증금</div>'
+        f'<div class="erp-kpi4-v">{db.format_manwon(selected_unit["deposit"])}</div>'
+        f'<div class="erp-kpi4-sub">{db.format_won(selected_unit["deposit"])}</div>'
+        f'</div>'
+        f'<div class="erp-kpi4-cell">'
+        f'<div class="erp-kpi4-k">월세 · 관리비</div>'
+        f'<div class="erp-kpi4-v">월 {db.format_manwon(selected_unit["rent"])} · 관 {db.format_manwon(selected_unit["maintenance_fee"])}</div>'
+        f'<div class="erp-kpi4-sub">월 합계 {db.format_won(selected_unit["total_bill"])}</div>'
+        f'</div>'
+        f'<div class="erp-kpi4-cell">'
+        f'<div class="erp-kpi4-k">현재 계약기간</div>'
+        f'<div class="erp-kpi4-v">{html_lib.escape(selected_unit["start_date"] or "미입력")} ~ {html_lib.escape(selected_unit["expiry_date"] or "미입력")}</div>'
+        f'<div class="erp-kpi4-sub">누적 이력 {len(room_history)}건</div>'
+        f'</div>'
+        f'<div class="erp-kpi4-cell">'
+        f'<div class="erp-kpi4-k">진행상태 · 신고여부</div>'
+        f'<div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:3px;">'
+        f'{_status_pill_html(cur_prog)}'
+        f'<span class="pill {rep_pill_cls}">신고 {html_lib.escape(rep_st)}</span>'
+        f'</div>'
+        f'</div>'
+        f'</div>'
         f'</div>',
         unsafe_allow_html=True,
     )
 
     # ------------------------------------------------------------------
-    # ② 과거 ~ 현재 누적 재계약 · 연장 이력 (최신순) + 기존 이력에 증빙자료 누적 추가
+    # ② 과거 ~ 현재 누적 재계약 · 연장 이력 (최신순 · 3px 얇은 포인트 라인 + 우측 하단 연한 이력ID)
     # ------------------------------------------------------------------
-    st.markdown(f"### 📋 {selected_unit['room_label']} 누적 재계약 · 연장 이력 ({len(room_history)}건)")
+    st.markdown(f"### {selected_unit['room_label']} 누적 재계약 · 연장 이력 ({len(room_history)}건)")
     if not room_history:
         st.info(
-            f"아직 **{selected_unit['room_label']} ({selected_unit['tenant_name']})**의 누적 재계약·연장 이력이 없습니다. "
+            f"아직 {selected_unit['room_label']} ({selected_unit['tenant_name']})의 누적 재계약·연장 이력이 없습니다. "
             "아래 등록 폼에서 정식 재계약서 또는 약식 문자·카톡 연장 합의를 등록해 보세요."
         )
     else:
@@ -779,9 +990,9 @@ def render_renewal_management_view(
             ctype = str(rec.get("contract_type") or "정식재계약")
             is_sms_type = "약식" in ctype or "문자" in ctype
             type_badge = (
-                '<span class="pill" style="background:#fef3c7; color:#92400e; border:1px solid #fcd34d;">💬 약식문자연장</span>'
+                '<span class="pill" style="background:#FEF3C7; color:#92400E; border:1px solid #FCD34D;">약식문자연장</span>'
                 if is_sms_type
-                else '<span class="pill" style="background:#dbeafe; color:#1e40af; border:1px solid #93c5fd;">📄 정식재계약</span>'
+                else '<span class="pill" style="background:#EFF6FF; color:#1E40AF; border:1px solid #BFDBFE;">정식재계약</span>'
             )
             p_status = str(rec.get("progress_status") or "만기임박(협의전)")
             rep_s = str(rec.get("report_status") or "미완료")
@@ -797,23 +1008,21 @@ def render_renewal_management_view(
             if sms_txt:
                 escaped_sms = html_lib.escape(sms_txt).replace("\n", "<br/>")
                 sms_block = (
-                    '<div style="margin-top:8px; background:#f8fafc; border:1px solid #cbd5e1; '
-                    'border-left:4px solid #3b82f6; border-radius:8px; padding:10px 12px; '
-                    'font-size:0.86rem; color:#1e293b; line-height:1.55;">'
-                    '<div style="font-size:0.75rem; font-weight:800; color:#1d4ed8; margin-bottom:4px;">💬 약식 문자 · 카톡 연장 합의 내용</div>'
+                    '<div style="margin-top:8px; background:#F8FAFC; border:1px solid #E2E8F0; '
+                    'border-left:3px solid #2563EB; border-radius:6px; padding:9px 11px; '
+                    'font-size:0.84rem; color:#1E293B; line-height:1.5;">'
+                    '<div style="font-size:0.73rem; font-weight:700; color:#475569; margin-bottom:3px;">약식 문자 · 카톡 연장 합의 내용</div>'
                     f'{escaped_sms}'
                     '</div>'
                 )
 
+            hist_accent = "#D97706" if is_sms_type else "#2563EB"
             st.markdown(
-                f'<div class="unit-card" style="--card-accent:{"#d97706" if is_sms_type else "#2563eb"};">'
-                f'<div class="unit-head">'
-                f'<div class="unit-title" style="font-size:0.98rem;">#{len(room_history) - idx}차 기록 · {html_lib.escape(rec.get("tenant_name") or selected_unit["tenant_name"])}</div>'
+                f'<div class="erp-hist-card" style="--hist-accent:{hist_accent};">'
+                f'<div class="unit-head" style="margin-bottom:8px;">'
+                f'<div class="unit-title" style="font-size:0.94rem;">{len(room_history) - idx}차 기록 · {html_lib.escape(rec.get("tenant_name") or selected_unit["tenant_name"])}</div>'
                 f'<div class="pill-row">{type_badge}{_status_pill_html(p_status)}'
-                f'<span class="pill pill-rep-done">신고: {html_lib.escape(rep_s)}</span></div>'
-                f'</div>'
-                f'<div style="font-size:0.8rem; color:#64748b; margin-bottom:6px;">'
-                f'등록일시: {html_lib.escape(created_s)} · 이력ID: <code>{html_lib.escape(hid)}</code>'
+                f'<span class="pill pill-rep-done">신고 {html_lib.escape(rep_s)}</span></div>'
                 f'</div>'
                 f'<div class="unit-meta-grid">'
                 f'<div class="unit-meta-item" style="grid-column: span 2;">'
@@ -823,10 +1032,14 @@ def render_renewal_management_view(
                 f'</div>'
                 f'<div class="unit-meta-item"><span class="unit-meta-k">보증금</span>'
                 f'<span class="unit-meta-v">{db.format_manwon(rec["deposit"])} {dep_diff}</span></div>'
-                f'<div class="unit-meta-item"><span class="unit-meta-k">월세 / 관리비</span>'
+                f'<div class="unit-meta-item"><span class="unit-meta-k">월세 · 관리비</span>'
                 f'<span class="unit-meta-v">월 {db.format_manwon(rec["rent"])} {rent_diff} / 관 {db.format_manwon(rec["maintenance_fee"])} {mfee_diff}</span></div>'
                 f'</div>'
                 f'{sms_block}'
+                f'<div class="erp-hist-foot">'
+                f'<span>등록일시 {html_lib.escape(created_s)}</span>'
+                f'<span style="color:#94A3B8; font-family:monospace;">{html_lib.escape(hid)}</span>'
+                f'</div>'
                 f'</div>',
                 unsafe_allow_html=True,
             )
@@ -952,15 +1165,15 @@ def render_renewal_management_view(
     # ------------------------------------------------------------------
     # ③ 새 재계약 · 연장 등록 (달력 Date Picker + 여러 번 나눠 누적 업로드 지원)
     # ------------------------------------------------------------------
-    st.markdown(f"### ➕ {selected_unit['room_label']} 새 재계약 · 연장 등록")
+    st.markdown(f"### {selected_unit['room_label']} 새 재계약 · 연장 등록")
 
     mode_choice = st.radio(
         "계약·연장 방식 선택",
         ["정식재계약", "약식문자연장"],
         format_func=lambda m: (
-            "📄 정식 재계약서 업로드 (PDF, JPG, PNG)"
+            "정식 재계약서 업로드 (PDF, JPG, PNG)"
             if m == "정식재계약"
-            else "💬 약식 문자·카톡 연장 합의 (텍스트 붙여넣기 + 캡처 이미지 다중 업로드)"
+            else "약식 문자·카톡 연장 합의 (텍스트 붙여넣기 + 캡처 다중 업로드)"
         ),
         horizontal=True,
         key=f"rn_mode_{unit_key[0]}_{unit_key[1]}",
@@ -1111,9 +1324,9 @@ def render_renewal_management_view(
         )
 
         save_btn_label = (
-            f"💾 재계약 · 연장 이력 저장 및 구글 시트 동기화 (첨부 {len(staged_files)}개)"
+            f"재계약 · 연장 이력 저장 및 시트 동기화 (첨부 {len(staged_files)}개)"
             if staged_files
-            else "💾 재계약 · 연장 이력 저장 및 구글 시트 동기화"
+            else "재계약 · 연장 이력 저장 및 시트 동기화"
         )
         if st.button(save_btn_label, type="primary", use_container_width=True, key=f"{field_ns}_submit"):
             new_start_iso = f_new_start_dt.isoformat() if isinstance(f_new_start_dt, datetime.date) else str(f_new_start_dt)

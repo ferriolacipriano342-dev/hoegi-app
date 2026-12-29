@@ -21,7 +21,7 @@ import core_renewals as renewals_mod
 import core_sync as sync_mod
 
 # Streamlit Cloud 핫리로드 시 이전 모듈 캐시로 인한 AttributeError 방지
-if getattr(sync_mod, "SYNC_VER", "") != "7.0" or getattr(renewals_mod, "RENEWALS_VER", "") != "7.2":
+if getattr(sync_mod, "SYNC_VER", "") != "7.0" or getattr(renewals_mod, "RENEWALS_VER", "") != "8.0":
     db = importlib.reload(db)
     sync_mod = importlib.reload(sync_mod)
     renewals_mod = importlib.reload(renewals_mod)
@@ -58,6 +58,8 @@ if "sidebar_view" not in st.session_state:
     st.session_state["sidebar_view"] = "main"  # "main" | "table" | "add" | "renewal"
 if "fullscreen_ref" not in st.session_state:
     st.session_state["fullscreen_ref"] = None  # None | "brokerage_fee" | "small_tenant"
+if "active_dialog" not in st.session_state:
+    st.session_state["active_dialog"] = None  # None | "expiring" | "recent_renewals" | "recent_new"
 if "open_renewal_dialog" not in st.session_state:
     st.session_state["open_renewal_dialog"] = False
 if "renewal_dialog_auto_shown" not in st.session_state:
@@ -179,23 +181,23 @@ components.html(
 )
 
 # ==============================================================================
-# 2. 고급 중앙 타이틀 · 모던 하위메뉴 · 선명한 고대비 반응형 CSS
+# 2. PropTech ERP 디자인 시스템 (Pretendard / Noto Sans KR · 슬림 헤더 · 화이트 카드)
 # ==============================================================================
-FONT_SCALE_MAP = {"보통": 15.5, "크게": 17, "아주 크게": 18.5}
-BASE_FONT_PX = FONT_SCALE_MAP.get(st.session_state["font_mode"], 17)
+FONT_SCALE_MAP = {"보통": 14.0, "크게": 15.2, "아주 크게": 16.5}
+BASE_FONT_PX = FONT_SCALE_MAP.get(st.session_state["font_mode"], 15.2)
 
 st.markdown(
     f"""
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@600;700;900&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
     <style>
-        /* 전역 고선명 한국어 타이포그래피 (Pretendard) & 손가락 확대·축소 허용 */
+        /* 전역 ERP 타이포그래피 & 라이트 그레이 캔버스 */
         html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"], .main {{
-            background-color: #f5f6f8 !important;
-            color: #111827 !important;
-            font-family: 'Pretendard Variable', 'Pretendard', -apple-system, BlinkMacSystemFont, 'Malgun Gothic', sans-serif !important;
+            background-color: #F4F6F9 !important;
+            color: #0F172A !important;
+            font-family: 'Pretendard Variable', 'Pretendard', 'Noto Sans KR', -apple-system, BlinkMacSystemFont, 'Malgun Gothic', sans-serif !important;
             font-size: {BASE_FONT_PX}px;
             color-scheme: light !important;
             touch-action: pinch-zoom pan-x pan-y !important;
@@ -205,86 +207,99 @@ st.markdown(
             overflow-x: clip !important;
         }}
         .block-container {{
-            max-width: 1340px !important;
-            padding-top: 3.1rem !important;
-            padding-bottom: 3rem !important;
-            padding-left: 1.4rem !important;
-            padding-right: 1.4rem !important;
+            max-width: 1360px !important;
+            padding-top: 1rem !important;
+            padding-bottom: 2.5rem !important;
+            padding-left: 1.35rem !important;
+            padding-right: 1.35rem !important;
             touch-action: pinch-zoom pan-x pan-y !important;
         }}
         @media (max-width: 768px) {{
             .block-container {{
-                padding-top: 2.8rem !important;
+                padding-top: 1.1rem !important;
                 padding-left: 0.65rem !important;
                 padding-right: 0.65rem !important;
             }}
         }}
 
-        /* 상단 Streamlit 툴바 */
+        /* 상단 Streamlit 툴바 (슬림·투명감) */
         header[data-testid="stHeader"] {{
-            background: rgba(238, 242, 247, 0.95) !important;
+            background: rgba(244, 246, 249, 0.92) !important;
             backdrop-filter: blur(8px);
-            border-bottom: 1px solid #cbd5e1;
+            border-bottom: 1px solid #E2E8F0;
+            height: 2.6rem !important;
         }}
         header[data-testid="stHeader"] *,
         [data-testid="collapsedControl"] * {{
-            color: #0f172a !important;
-            fill: #0f172a !important;
+            color: #0F172A !important;
+            fill: #0F172A !important;
         }}
 
-        /* 사이드바: 선명한 고대비 라이트 */
+        /* 사이드바: 클린 ERP 네비게이션 */
         section[data-testid="stSidebar"] {{
-            background-color: #ffffff !important;
-            border-right: 1.5px solid #cbd5e1 !important;
+            background-color: #FFFFFF !important;
+            border-right: 1px solid #E2E8F0 !important;
         }}
         section[data-testid="stSidebar"] * {{
-            color: #0b1220 !important;
+            color: #0F172A !important;
         }}
         section[data-testid="stSidebar"] .stCaption p,
         section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {{
-            color: #334155 !important;
+            color: #475569 !important;
             font-weight: 500 !important;
+            font-size: 0.8rem !important;
         }}
-        /* 사이드바 2열 버튼: '크게/아주 크게'에서도 글자 잘림(...) 완전 방지 */
         section[data-testid="stSidebar"] .stButton button,
         section[data-testid="stSidebar"] .stLinkButton a {{
             padding-left: 8px !important;
             padding-right: 8px !important;
-            font-size: 0.86rem !important;
+            min-height: 38px !important;
+            height: 38px !important;
+            font-size: 0.84rem !important;
             white-space: nowrap !important;
-            border-radius: 10px !important;
+            border-radius: 8px !important;
         }}
         section[data-testid="stSidebar"] .stButton button p,
         section[data-testid="stSidebar"] .stLinkButton a p {{
-            font-size: 0.86rem !important;
+            font-size: 0.84rem !important;
             white-space: nowrap !important;
             overflow: visible !important;
             text-overflow: clip !important;
         }}
+        /* 사이드바 Primary 버튼(활성 메뉴)의 흰색 텍스트 보장 */
+        section[data-testid="stSidebar"] .stButton button[data-testid="stBaseButton-primary"],
+        section[data-testid="stSidebar"] .stButton button[kind="primary"] {{
+            background-color: #1E293B !important;
+            border-color: #0F172A !important;
+            color: #FFFFFF !important;
+        }}
+        section[data-testid="stSidebar"] .stButton button[data-testid="stBaseButton-primary"] *,
+        section[data-testid="stSidebar"] .stButton button[kind="primary"] * {{
+            color: #FFFFFF !important;
+        }}
 
         /* 모던 사이드바 3그룹 전용 스타일 (중개업소 · 매물 조회 · 임대 실무 기준표) */
         .sb-sub-label {{
-            font-size: 12px !important;
-            font-weight: 800 !important;
+            font-size: 11.5px !important;
+            font-weight: 700 !important;
             color: #475569 !important;
             letter-spacing: -0.01em !important;
             margin: 10px 0 6px 2px !important;
             line-height: 1.3 !important;
         }}
-        /* 1) 주력 중개업소 2x2 카드 버튼: 화이트 + 좌측 3px 인디고 액센트 */
         section[data-testid="stSidebar"] .st-key-sb_grp_brokers .stLinkButton a {{
             background-color: #FFFFFF !important;
             border: 1px solid #E2E8F0 !important;
             border-left: 3px solid #2563EB !important;
-            border-radius: 10px !important;
-            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06) !important;
+            border-radius: 8px !important;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05) !important;
             color: #0F172A !important;
             justify-content: center !important;
             transition: all 0.15s ease !important;
         }}
         section[data-testid="stSidebar"] .st-key-sb_grp_brokers .stLinkButton a p {{
             color: #0F172A !important;
-            font-weight: 800 !important;
+            font-weight: 700 !important;
         }}
         section[data-testid="stSidebar"] .st-key-sb_grp_brokers .stLinkButton a:hover {{
             background-color: #EFF6FF !important;
@@ -295,46 +310,43 @@ st.markdown(
         section[data-testid="stSidebar"] .st-key-sb_grp_brokers .stLinkButton a:hover p {{
             color: #1D4ED8 !important;
         }}
-        /* 2) 네이버 부동산 (에메랄드 틴트) */
         section[data-testid="stSidebar"] .st-key-sb_grp_naver .stLinkButton a {{
             background-color: #F0FDF4 !important;
-            border: 1.5px solid #86EFAC !important;
-            border-radius: 10px !important;
-            box-shadow: 0 1px 2px rgba(22, 101, 52, 0.06) !important;
+            border: 1px solid #86EFAC !important;
+            border-radius: 8px !important;
+            box-shadow: 0 1px 2px rgba(22, 101, 52, 0.05) !important;
             color: #166534 !important;
         }}
         section[data-testid="stSidebar"] .st-key-sb_grp_naver .stLinkButton a p {{
             color: #166534 !important;
-            font-weight: 800 !important;
+            font-weight: 700 !important;
         }}
         section[data-testid="stSidebar"] .st-key-sb_grp_naver .stLinkButton a:hover {{
             background-color: #DCFCE7 !important;
             border-color: #4ADE80 !important;
         }}
-        /* 3) 서울시부동산정보광장 (네이비 틴트) */
         section[data-testid="stSidebar"] .st-key-sb_grp_seoul .stLinkButton a {{
             background-color: #EFF6FF !important;
-            border: 1.5px solid #93C5FD !important;
-            border-radius: 10px !important;
-            box-shadow: 0 1px 2px rgba(30, 58, 138, 0.06) !important;
+            border: 1px solid #93C5FD !important;
+            border-radius: 8px !important;
+            box-shadow: 0 1px 2px rgba(30, 58, 138, 0.05) !important;
             color: #1E3A8A !important;
         }}
         section[data-testid="stSidebar"] .st-key-sb_grp_seoul .stLinkButton a p {{
             color: #1E3A8A !important;
-            font-weight: 800 !important;
+            font-weight: 700 !important;
         }}
         section[data-testid="stSidebar"] .st-key-sb_grp_seoul .stLinkButton a:hover {{
             background-color: #DBEAFE !important;
             border-color: #60A5FA !important;
         }}
-        /* 4) 임대 실무 기준표 (쿨그레이 틴트) */
         section[data-testid="stSidebar"] .st-key-sb_ref_brokerage button[data-testid="stBaseButton-secondary"],
         section[data-testid="stSidebar"] .st-key-sb_ref_brokerage button[kind="secondary"],
         section[data-testid="stSidebar"] .st-key-sb_ref_small_tenant button[data-testid="stBaseButton-secondary"],
         section[data-testid="stSidebar"] .st-key-sb_ref_small_tenant button[kind="secondary"] {{
             background-color: #F8FAFC !important;
-            border: 1.5px solid #CBD5E1 !important;
-            border-radius: 10px !important;
+            border: 1px solid #CBD5E1 !important;
+            border-radius: 8px !important;
             color: #334155 !important;
             box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
         }}
@@ -349,7 +361,11 @@ st.markdown(
             border-color: #94A3B8 !important;
         }}
 
-        /* 전역 텍스트 고대비 (흐린 회색 완전 제거) */
+        /* 전역 컴팩트 타이포그래피 & 고대비 */
+        [data-testid="stMarkdownContainer"] h1 {{ font-size: 1.35rem !important; font-weight: 800 !important; letter-spacing: -0.02em; }}
+        [data-testid="stMarkdownContainer"] h2 {{ font-size: 1.15rem !important; font-weight: 800 !important; letter-spacing: -0.02em; }}
+        [data-testid="stMarkdownContainer"] h3 {{ font-size: 1.02rem !important; font-weight: 800 !important; letter-spacing: -0.015em; margin-top: 0.4rem !important; margin-bottom: 0.45rem !important; }}
+        [data-testid="stMarkdownContainer"] h4 {{ font-size: 0.92rem !important; font-weight: 700 !important; letter-spacing: -0.01em; }}
         [data-testid="stMarkdownContainer"] p,
         [data-testid="stMarkdownContainer"] li,
         [data-testid="stMarkdownContainer"] strong,
@@ -358,21 +374,28 @@ st.markdown(
         [data-testid="stMarkdownContainer"] h3,
         [data-testid="stMarkdownContainer"] h4,
         .stSubheader, label, [data-testid="stWidgetLabel"] p {{
-            color: #0b1220 !important;
+            color: #0F172A !important;
+        }}
+        [data-testid="stWidgetLabel"] p {{
+            font-size: 0.84rem !important;
+            font-weight: 700 !important;
+            color: #334155 !important;
         }}
         [data-testid="stCaptionContainer"] p, .stCaption {{
-            color: #334155 !important;
-            font-weight: 600 !important;
+            color: #475569 !important;
+            font-weight: 500 !important;
+            font-size: 0.82rem !important;
         }}
         [data-testid="stMarkdownContainer"] code {{
-            background: #e2e8f0 !important;
-            color: #0b1220 !important;
-            padding: 2px 6px !important;
-            border-radius: 6px !important;
-            font-weight: 700 !important;
+            background: #F1F5F9 !important;
+            color: #334155 !important;
+            padding: 1px 5px !important;
+            border-radius: 5px !important;
+            font-size: 0.8em !important;
+            font-weight: 600 !important;
         }}
 
-        /* 입력창·셀렉트박스: 굵고 선명한 테두리 & 최소 16px */
+        /* 입력창·셀렉트박스: 깔끔한 ERP 슬레이트 테두리 */
         .stSelectbox [data-baseweb="select"] > div,
         .stSelectbox [data-baseweb="select"] > div > div,
         [data-baseweb="select"] > div,
@@ -382,11 +405,11 @@ st.markdown(
         .stNumberInput input,
         .stTextArea textarea,
         .stDateInput input {{
-            background-color: #ffffff !important;
-            color: #0b1220 !important;
-            border-color: #94a3b8 !important;
-            border-radius: 10px !important;
-            font-size: max(16px, 0.96rem) !important;
+            background-color: #FFFFFF !important;
+            color: #0F172A !important;
+            border-color: #CBD5E1 !important;
+            border-radius: 8px !important;
+            font-size: max(15px, 0.9rem) !important;
             font-weight: 600 !important;
             touch-action: pinch-zoom pan-x pan-y !important;
         }}
@@ -394,214 +417,337 @@ st.markdown(
         .stSelectbox [data-baseweb="select"] div,
         [data-baseweb="select"] span,
         [data-baseweb="select"] svg {{
-            color: #0b1220 !important;
-            fill: #0b1220 !important;
-            font-weight: 700 !important;
+            color: #0F172A !important;
+            fill: #0F172A !important;
+            font-weight: 600 !important;
         }}
         .stTextInput input::placeholder,
         .stTextArea textarea::placeholder {{
-            color: #475569 !important;
-            font-weight: 500 !important;
+            color: #64748B !important;
+            font-weight: 400 !important;
         }}
 
-        /* 버튼 스타일 (모던 미드나잇 네이비 & 선명한 화이트) */
+        /* 고급 ERP 버튼 시스템 (주요 액션: #1E293B + 흰색 / 보조: 화이트 + #CBD5E1 · 40px) */
         .stButton button, .stDownloadButton button, .stLinkButton a {{
-            min-height: 44px !important;
-            border-radius: 10px !important;
+            min-height: 40px !important;
+            height: 40px !important;
+            border-radius: 8px !important;
             font-weight: 700 !important;
-            font-size: 0.94rem !important;
+            font-size: 0.86rem !important;
+            letter-spacing: -0.01em !important;
             transition: all 0.16s ease !important;
             touch-action: pinch-zoom pan-x pan-y !important;
         }}
         .stLinkButton a {{
-            background-color: #ffffff !important;
-            color: #0f172a !important;
-            border: 1.5px solid #94a3b8 !important;
+            background-color: #FFFFFF !important;
+            color: #0F172A !important;
+            border: 1px solid #CBD5E1 !important;
             text-decoration: none !important;
         }}
         .stLinkButton a:hover {{
-            background-color: #eff6ff !important;
-            border-color: #6366f1 !important;
-            color: #1e3a8a !important;
+            background-color: #F8FAFC !important;
+            border-color: #94A3B8 !important;
+            box-shadow: 0 2px 5px rgba(15, 23, 42, 0.08) !important;
         }}
         .stLinkButton a p {{
-            color: #0f172a !important;
+            color: #0F172A !important;
             font-weight: 700 !important;
         }}
         .stButton button[data-testid="stBaseButton-secondary"],
         .stButton button[kind="secondary"],
         .stDownloadButton button[data-testid="stBaseButton-secondary"],
         .stDownloadButton button[kind="secondary"] {{
-            background-color: #ffffff !important;
-            color: #0f172a !important;
-            border: 1.5px solid #94a3b8 !important;
-            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06) !important;
+            background-color: #FFFFFF !important;
+            color: #0F172A !important;
+            border: 1px solid #CBD5E1 !important;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
         }}
         .stButton button[data-testid="stBaseButton-secondary"]:hover,
         .stDownloadButton button[data-testid="stBaseButton-secondary"]:hover {{
-            background-color: #f1f5f9 !important;
-            border-color: #0f2347 !important;
-            color: #0f2347 !important;
+            background-color: #F8FAFC !important;
+            border-color: #64748B !important;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08) !important;
         }}
         .stButton button[data-testid="stBaseButton-primary"],
         .stButton button[kind="primary"],
         .stDownloadButton button[data-testid="stBaseButton-primary"],
         .stDownloadButton button[kind="primary"],
         button[data-testid="stBaseButton-primaryFormSubmit"] {{
-            background-color: #e0ebff !important;
-            color: #1e3a8a !important;
-            border: 1.5px solid #93b4f8 !important;
-            box-shadow: 0 2px 6px rgba(59, 130, 246, 0.14) !important;
+            background-color: #1E293B !important;
+            color: #FFFFFF !important;
+            border: 1px solid #0F172A !important;
+            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.16) !important;
         }}
         .stButton button[data-testid="stBaseButton-primary"]:hover,
         .stDownloadButton button[data-testid="stBaseButton-primary"]:hover,
         button[data-testid="stBaseButton-primaryFormSubmit"]:hover {{
-            background-color: #cfe0ff !important;
-            border-color: #6090f0 !important;
+            background-color: #0F172A !important;
+            border-color: #020617 !important;
+            box-shadow: 0 4px 10px rgba(15, 23, 42, 0.22) !important;
         }}
-        .stButton button[data-testid="stBaseButton-primary"] p,
-        .stButton button[kind="primary"] p,
-        .stDownloadButton button[data-testid="stBaseButton-primary"] p,
-        .stDownloadButton button[kind="primary"] p,
-        button[data-testid="stBaseButton-primaryFormSubmit"] p {{
-            color: #1e3a8a !important;
-            font-weight: 800 !important;
+        .stButton button[data-testid="stBaseButton-primary"] *,
+        .stButton button[kind="primary"] *,
+        .stDownloadButton button[data-testid="stBaseButton-primary"] *,
+        .stDownloadButton button[kind="primary"] *,
+        button[data-testid="stBaseButton-primaryFormSubmit"] * {{
+            color: #FFFFFF !important;
+            font-weight: 700 !important;
         }}
         .stButton button[data-testid="stBaseButton-secondary"] p,
         .stButton button[kind="secondary"] p,
         .stDownloadButton button[data-testid="stBaseButton-secondary"] p,
         .stDownloadButton button[kind="secondary"] p {{
-            color: #0f172a !important;
-            font-weight: 700 !important;
+            color: #0F172A !important;
+            font-weight: 600 !important;
         }}
 
-        /* 툴팁 가독성 */
+        /* 툴팁 & 모달 다이얼로그 가독성 */
         [data-testid="stTooltipContent"] {{
-            background-color: #0f172a !important;
-            color: #ffffff !important;
+            background-color: #0F172A !important;
+            color: #FFFFFF !important;
         }}
         [data-testid="stTooltipContent"] * {{
-            color: #ffffff !important;
+            color: #FFFFFF !important;
+        }}
+        [data-testid="stDialog"] [role="dialog"] {{
+            background-color: #FFFFFF !important;
+            border-radius: 12px !important;
+            border: 1px solid #E2E8F0 !important;
+            box-shadow: 0 16px 40px rgba(15, 23, 42, 0.18) !important;
         }}
 
         /* Expander */
         [data-testid="stExpander"] {{
-            background-color: #ffffff !important;
-            border: 1.5px solid #cbd5e1 !important;
-            border-radius: 12px !important;
-            margin-bottom: 10px !important;
+            background-color: #FFFFFF !important;
+            border: 1px solid #E2E8F0 !important;
+            border-radius: 10px !important;
+            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04) !important;
+            margin-bottom: 8px !important;
         }}
         [data-testid="stExpander"] summary,
         [data-testid="stExpander"] summary p {{
-            color: #0b1220 !important;
+            color: #0F172A !important;
             font-weight: 700 !important;
+            font-size: 0.88rem !important;
         }}
 
         /* 알림창 */
         [data-testid="stAlert"] {{
-            border-radius: 12px !important;
-            border: 1.5px solid #cbd5e1 !important;
+            border-radius: 10px !important;
+            border: 1px solid #E2E8F0 !important;
         }}
         [data-testid="stAlert"] > div {{
-            background-color: #fffbeb !important;
-            color: #0b1220 !important;
-            border-radius: 12px !important;
+            background-color: #FFFBEB !important;
+            color: #0F172A !important;
+            border-radius: 10px !important;
         }}
         [data-testid="stAlert"] p,
         [data-testid="stAlert"] span,
         [data-testid="stAlert"] div {{
-            color: #0b1220 !important;
-            font-weight: 700 !important;
+            color: #0F172A !important;
+            font-weight: 600 !important;
         }}
 
         /* ==============================================================
-           고급 중앙 배치 타이틀 (유일한 딥 네이비 포인트 · 제목/설명 무조건 1줄)
+           슬림 다크 슬레이트 ERP 상단 헤더 바 (높이 ~60px · 좌/우 1줄 통합)
            ============================================================== */
-        .app-hero {{
-            background: radial-gradient(circle at 50% 0%, #1d3969 0%, #112447 64%, #0b1833 100%);
-            color: #ffffff;
-            border-radius: 18px;
-            padding: 20px 18px 17px 18px;
-            margin-bottom: 15px;
-            text-align: center;
-            border: 1px solid rgba(222, 193, 120, 0.42);
-            box-shadow: 0 8px 24px rgba(11, 24, 51, 0.18);
-            position: relative;
-            overflow: hidden;
+        .erp-topbar {{
+            background: #0F172A;
+            color: #FFFFFF;
+            border-radius: 10px;
+            min-height: 58px;
+            padding: 10px 20px;
+            margin-bottom: 10px;
+            border: 1px solid #1E293B;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.14);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
         }}
-        .app-hero::after {{
-            content: "";
-            position: absolute;
-            bottom: 0; left: 22%; right: 22%;
-            height: 2px;
-            background: linear-gradient(90deg, transparent, #e5c982, transparent);
+        .erp-topbar-left {{
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            min-width: 0;
         }}
-        .app-hero-title,
-        [data-testid="stMarkdownContainer"] .app-hero-title {{
-            font-family: 'Noto Serif KR', 'Pretendard Variable', serif !important;
-            font-size: clamp(1.22rem, 4.3vw, 1.85rem) !important;
-            font-weight: 900 !important;
+        .erp-topbar-title {{
+            font-size: 1.08rem !important;
+            font-weight: 800 !important;
             letter-spacing: -0.02em !important;
-            color: #ffffff !important;
+            color: #FFFFFF !important;
+            white-space: nowrap !important;
             line-height: 1.25 !important;
-            margin: 0 !important;
-            white-space: nowrap !important;
-            overflow: hidden !important;
-            text-overflow: ellipsis !important;
-            text-shadow: 0 2px 10px rgba(0, 0, 0, 0.28) !important;
         }}
-        .app-hero-subline {{
-            margin-top: 8px;
-            font-size: clamp(0.73rem, 2.5vw, 0.9rem) !important;
+        .erp-topbar-tag {{
+            font-size: 0.74rem !important;
+            font-weight: 700 !important;
+            color: #CBD5E1 !important;
+            background: #1E293B;
+            border: 1px solid #334155;
+            padding: 2px 9px;
+            border-radius: 999px;
+            white-space: nowrap;
+        }}
+        .erp-topbar-right {{
+            font-size: 0.82rem !important;
             font-weight: 600 !important;
-            color: #e6eefc !important;
+            color: #CBD5E1 !important;
             letter-spacing: -0.01em;
-            white-space: nowrap !important;
-            overflow: hidden !important;
-            text-overflow: ellipsis !important;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            font-variant-numeric: tabular-nums;
         }}
-        .app-hero-subline .hero-gold {{
-            color: #f3d996 !important;
+        .erp-topbar-right .erp-accent {{
+            color: #F8FAFC !important;
             font-weight: 800 !important;
         }}
-        @media (max-width: 640px) {{
-            .app-hero {{
-                padding: 15px 12px 13px 12px;
+        .erp-topbar-right .erp-sep {{
+            color: #475569 !important;
+            margin: 0 6px;
+        }}
+        @media (max-width: 720px) {{
+            .erp-topbar {{
+                padding: 10px 14px;
+                min-height: 52px;
+                gap: 4px;
+            }}
+            .erp-topbar-title {{
+                font-size: 0.98rem !important;
+            }}
+            .erp-topbar-right {{
+                font-size: 0.74rem !important;
+                white-space: normal;
             }}
         }}
 
+        /* 4단 가로형 호실 KPI 바 (재계약·연장 관리 요약 카드) */
+        .erp-unit-shell {{
+            background: #FFFFFF;
+            border: 1px solid #E2E8F0;
+            border-left: 3px solid #1E293B;
+            border-radius: 10px;
+            padding: 12px 16px;
+            margin: 8px 0 14px 0;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+        }}
+        .erp-unit-shell-top {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 8px;
+            padding-bottom: 10px;
+            margin-bottom: 10px;
+            border-bottom: 1px solid #F1F5F9;
+        }}
+        .erp-unit-shell-title {{
+            font-size: 1.02rem;
+            font-weight: 800;
+            color: #0F172A;
+            letter-spacing: -0.02em;
+        }}
+        .erp-unit-shell-tenant {{
+            font-weight: 600;
+            color: #475569;
+            margin-left: 6px;
+        }}
+        .erp-kpi4 {{
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 10px;
+        }}
+        @media (max-width: 760px) {{
+            .erp-kpi4 {{
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }}
+        }}
+        .erp-kpi4-cell {{
+            background: #F8FAFC;
+            border: 1px solid #E2E8F0;
+            border-radius: 8px;
+            padding: 9px 11px;
+            min-width: 0;
+        }}
+        .erp-kpi4-k {{
+            font-size: 0.73rem;
+            font-weight: 700;
+            color: #64748B;
+            margin-bottom: 3px;
+            letter-spacing: -0.01em;
+        }}
+        .erp-kpi4-v {{
+            font-size: 0.92rem;
+            font-weight: 800;
+            color: #0F172A;
+            line-height: 1.3;
+            font-variant-numeric: tabular-nums;
+            word-break: keep-all;
+        }}
+        .erp-kpi4-sub {{
+            font-size: 0.74rem;
+            font-weight: 500;
+            color: #64748B;
+            margin-top: 2px;
+        }}
+
+        /* 누적 이력 정돈 카드 (얇은 3px 라인 + 우측 하단 연한 이력ID) */
+        .erp-hist-card {{
+            background: #FFFFFF;
+            border: 1px solid #E2E8F0;
+            border-left: 3px solid var(--hist-accent, #2563EB);
+            border-radius: 10px;
+            padding: 13px 15px 10px 15px;
+            margin-bottom: 8px;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+        }}
+        .erp-hist-foot {{
+            margin-top: 8px;
+            padding-top: 6px;
+            border-top: 1px dashed #F1F5F9;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px;
+            font-size: 0.72rem;
+            color: #94A3B8;
+        }}
+
         /* ==============================================================
-           모던 연한 파스텔 하위 메뉴 (네이비 없이 산뜻한 페리윙클·화이트 조화)
+           클린 ERP 탭 바
            ============================================================== */
         div[data-baseweb="tab-list"],
         [role="tablist"] {{
             display: flex !important;
-            gap: 8px !important;
+            gap: 6px !important;
             flex-wrap: wrap !important;
             justify-content: center !important;
-            background: #eceff4 !important;
-            padding: 7px !important;
-            border-radius: 15px !important;
-            border: 1px solid #d8dee9 !important;
-            margin-bottom: 16px !important;
+            background: #E9EEF5 !important;
+            padding: 5px !important;
+            border-radius: 10px !important;
+            border: 1px solid #E2E8F0 !important;
+            margin-bottom: 12px !important;
             box-shadow: none !important;
         }}
         [role="tab"],
         [data-testid="stTab"] {{
-            border-radius: 11px !important;
-            padding: 10px 16px !important;
-            min-height: 44px !important;
+            border-radius: 8px !important;
+            padding: 7px 14px !important;
+            min-height: 38px !important;
             height: auto !important;
             font-weight: 700 !important;
-            font-size: 0.96rem !important;
-            flex: 1 1 130px !important;
+            font-size: 0.88rem !important;
+            flex: 1 1 120px !important;
             display: flex !important;
             align-items: center !important;
             justify-content: center !important;
-            color: #1e293b !important;
-            background: #ffffff !important;
-            border: 1.5px solid #dce2ec !important;
-            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05) !important;
+            color: #334155 !important;
+            background: transparent !important;
+            border: 1px solid transparent !important;
+            box-shadow: none !important;
             transition: all 0.16s ease !important;
             cursor: pointer !important;
         }}
@@ -609,30 +755,30 @@ st.markdown(
         [role="tab"] div,
         [role="tab"] span,
         [data-testid="stTab"] p {{
-            color: #1e293b !important;
+            color: #334155 !important;
             font-weight: 700 !important;
-            font-size: 0.96rem !important;
+            font-size: 0.88rem !important;
             margin: 0 !important;
         }}
         [role="tab"]:hover,
         [data-testid="stTab"]:hover {{
-            background: #f5f7ff !important;
-            border-color: #a5b4fc !important;
+            background: #FFFFFF !important;
+            border-color: #CBD5E1 !important;
         }}
         [role="tab"][aria-selected="true"],
         [data-testid="stTab"][aria-selected="true"],
         [data-testid="stTab"][data-selected="true"] {{
-            background: linear-gradient(135deg, #e0e7ff 0%, #dbeafe 100%) !important;
-            color: #1e3a8a !important;
-            border: 1.5px solid #818cf8 !important;
-            box-shadow: 0 3px 10px rgba(99, 102, 241, 0.16) !important;
+            background: #FFFFFF !important;
+            color: #0F172A !important;
+            border: 1px solid #CBD5E1 !important;
+            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08) !important;
         }}
         [role="tab"][aria-selected="true"] p,
         [role="tab"][aria-selected="true"] div,
         [role="tab"][aria-selected="true"] span,
         [data-testid="stTab"][aria-selected="true"] p,
         [data-testid="stTab"][data-selected="true"] p {{
-            color: #1e3a8a !important;
+            color: #0F172A !important;
             font-weight: 800 !important;
         }}
         div[data-baseweb="tab-highlight"],
@@ -658,12 +804,12 @@ st.markdown(
            동별 요약 및 전체 합계 (연한 파스텔 4톤: 페리윙클·샌드·민트틸·세이지)
            ============================================================== */
         .subtotal-card {{
-            background: #ffffff;
-            border: 1.5px solid #d8dee9;
-            border-radius: 16px;
-            padding: 16px 16px 14px 16px;
-            margin: 4px 0 16px 0;
-            box-shadow: 0 3px 10px rgba(15, 23, 42, 0.04);
+            background: #FFFFFF;
+            border: 1px solid #E2E8F0;
+            border-radius: 10px;
+            padding: 14px 16px 12px 16px;
+            margin: 4px 0 14px 0;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
         }}
         .subtotal-header {{
             display: flex;
@@ -671,12 +817,12 @@ st.markdown(
             align-items: center;
             flex-wrap: wrap;
             gap: 8px;
-            font-size: 1.02rem;
+            font-size: 0.96rem;
             font-weight: 800;
-            color: #111827;
-            margin-bottom: 12px;
-            padding-bottom: 9px;
-            border-bottom: 1.5px solid #e5e9f0;
+            color: #0F172A;
+            margin-bottom: 10px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid #E2E8F0;
         }}
         .fin-strip {{
             display: grid;
@@ -777,45 +923,45 @@ st.markdown(
             }}
         }}
         .kpi-card {{
-            background: var(--kpi-bg, #ffffff);
-            border-radius: 14px;
-            padding: 13px 14px;
-            border: 1.5px solid var(--kpi-bd, #d8dee9);
-            border-left: 5px solid var(--accent, #4f46e5);
-            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+            background: #FFFFFF;
+            border-radius: 10px;
+            padding: 12px 14px;
+            border: 1px solid #E2E8F0;
+            border-left: 3px solid var(--accent, #1E293B);
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
             min-width: 0;
         }}
         .kpi-label {{
-            font-size: 0.85rem;
-            font-weight: 800;
-            color: #1e293b;
-            margin-bottom: 4px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            color: #475569;
+            margin-bottom: 3px;
         }}
         .kpi-value {{
-            font-size: 1.42rem;
-            font-weight: 900;
-            color: #111827;
+            font-size: 1.28rem;
+            font-weight: 800;
+            color: #0F172A;
             line-height: 1.2;
         }}
         .kpi-sub {{
-            font-size: 0.78rem;
-            font-weight: 600;
-            color: #334155;
-            margin-top: 4px;
-            line-height: 1.35;
+            font-size: 0.74rem;
+            font-weight: 500;
+            color: #64748B;
+            margin-top: 3px;
+            line-height: 1.3;
         }}
 
         /* ==============================================================
            호실 카드 (선명한 잉크 대비 · 정돈된 여백)
            ============================================================== */
         .unit-card {{
-            background: #ffffff;
-            border: 1.5px solid #cbd5e1;
-            border-left: 5px solid var(--card-accent, #0f2347);
-            border-radius: 14px;
-            padding: 14px 15px;
+            background: #FFFFFF;
+            border: 1px solid #E2E8F0;
+            border-left: 3px solid var(--card-accent, #1E293B);
+            border-radius: 10px;
+            padding: 13px 15px;
             margin-bottom: 8px;
-            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
         }}
         .unit-head {{
             display: flex;
@@ -1030,14 +1176,15 @@ st.markdown(
             box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
         }}
         .form-sec-title {{
-            font-size: 0.94rem;
+            font-size: 0.86rem;
             font-weight: 800;
-            color: #1e3a8a;
-            background: #f2f5ff;
-            border-left: 4px solid #6366f1;
+            color: #0F172A;
+            background: #F8FAFC;
+            border: 1px solid #E2E8F0;
+            border-left: 3px solid #1E293B;
             padding: 6px 11px;
-            border-radius: 8px;
-            margin: 10px 0 10px 0;
+            border-radius: 6px;
+            margin: 10px 0 8px 0;
         }}
     </style>
     """,
@@ -1271,32 +1418,44 @@ with st.sidebar:
     )
 
 # ==============================================================================
-# 4. 고급 중앙 타이틀 헤더 (제목 1줄 + 설명 1줄 · 유일한 딥 네이비 포인트)
+# 4. 슬림 다크 슬레이트 ERP 상단 바 (높이 ~60px · 좌측 타이틀 + 우측 핵심 현황 1줄)
 # ==============================================================================
+fullscreen_ref = st.session_state.get("fullscreen_ref")
+active_view = st.session_state.get("sidebar_view", "main")
+
+_view_tag_map = {
+    "main": "",
+    "renewal": "재계약·연장 관리",
+    "table": "39가구 통합 현황표",
+    "add": "신규 호실·계약 추가",
+}
+_cur_tag = _view_tag_map.get(active_view, "")
+_tag_html = f'<span class="erp-topbar-tag">{html_lib.escape(_cur_tag)}</span>' if (_cur_tag and not fullscreen_ref) else ""
+
 sync_short = (
-    f"☁️ 시트연동({last_sync_at[5:16]})" if (active_script_url and last_sync_at)
-    else ("☁️ 시트연결" if active_script_url else "💾 내장DB")
+    f"시트연동 {last_sync_at[5:16]}" if (active_script_url and last_sync_at)
+    else ("시트연결" if active_script_url else "내장DB")
 )
 
 st.markdown(
-    f'<div class="app-hero">'
-    f'<div class="app-hero-title" style="color:#ffffff !important;">회기동 39가구 임대관리</div>'
-    f'<div class="app-hero-subline">'
-    f'<span class="hero-gold">{sel_year}년 {sel_month}월</span> · '
-    f'보증금 {db.format_eok(metrics["total_deposit"])} · '
-    f'완납 {metrics["paid_count"]}/{metrics["occupied_count"]}호 · '
-    f'{html_lib.escape(sync_short)}'
+    f'<div class="erp-topbar">'
+    f'<div class="erp-topbar-left">'
+    f'<span class="erp-topbar-title">회기동 39가구 임대관리</span>'
+    f'{_tag_html}'
+    f'</div>'
+    f'<div class="erp-topbar-right">'
+    f'<span class="erp-accent">{sel_year}년 {sel_month}월</span>'
+    f'<span class="erp-sep">·</span>보증금 <span class="erp-accent">{db.format_eok(metrics["total_deposit"])}</span>'
+    f'<span class="erp-sep">·</span>완납 <span class="erp-accent">{metrics["paid_count"]}/{metrics["occupied_count"]}호</span>'
+    f'<span class="erp-sep">·</span>{html_lib.escape(sync_short)}'
     f'</div>'
     f'</div>',
     unsafe_allow_html=True,
 )
 
 # ==============================================================================
-# 5. 전체화면 참고 안내(중개보수 요율표 / 소액임차인 범위) 또는 사이드바 전용 뷰
+# 5. 전체화면 참고 안내 / 5열 상단 ERP 액션 툴바 / 모달 팝업 디스패치
 # ==============================================================================
-fullscreen_ref = st.session_state.get("fullscreen_ref")
-active_view = st.session_state.get("sidebar_view", "main")
-
 if fullscreen_ref == "brokerage_fee":
     refs_mod.render_brokerage_fee_fullscreen()
     st.stop()
@@ -1304,46 +1463,99 @@ elif fullscreen_ref == "small_tenant":
     refs_mod.render_small_tenant_fullscreen()
     st.stop()
 
+# 하위 호환: 기존 open_renewal_dialog 플래그도 active_dialog로 통합
+if st.session_state.pop("open_renewal_dialog", False):
+    st.session_state["active_dialog"] = "expiring"
+
 # 만기 90일 이내(D-90 ~ 만기초과) 호실 존재 시 첫 접속 1회 자동 팝업
 if (
     expiring_90_units
     and not st.session_state.get("renewal_dialog_auto_shown", False)
+    and st.session_state.get("active_dialog") is None
 ):
     st.session_state["renewal_dialog_auto_shown"] = True
-    st.session_state["open_renewal_dialog"] = True
+    st.session_state["active_dialog"] = "expiring"
 
-if st.session_state.get("open_renewal_dialog", False):
-    st.session_state["open_renewal_dialog"] = False
+# 5열 ERP 상단 액션 툴바 (기본 대시보드 | 최근 재계약 | 최근 신규계약 | 만기임박 현황 | 시트 새로고침)
+tb1, tb2, tb3, tb4, tb5 = st.columns(5)
+with tb1:
+    if st.button(
+        "기본 대시보드",
+        type="primary" if active_view == "main" else "secondary",
+        use_container_width=True,
+        key="erp_tb_main",
+    ):
+        st.session_state["sidebar_view"] = "main"
+        st.rerun()
+with tb2:
+    if st.button(
+        "최근 재계약",
+        type="secondary",
+        use_container_width=True,
+        key="erp_tb_recent_rn",
+    ):
+        st.session_state["active_dialog"] = "recent_renewals"
+        st.rerun()
+with tb3:
+    if st.button(
+        "최근 신규계약",
+        type="secondary",
+        use_container_width=True,
+        key="erp_tb_recent_new",
+    ):
+        st.session_state["active_dialog"] = "recent_new"
+        st.rerun()
+with tb4:
+    if st.button(
+        f"만기임박 현황 ({len(expiring_90_units)}건)",
+        type="primary" if (expiring_90_units and active_view != "main") else "secondary",
+        use_container_width=True,
+        key="erp_tb_expiring",
+    ):
+        st.session_state["active_dialog"] = "expiring"
+        st.rerun()
+with tb5:
+    if st.button(
+        "시트 새로고침",
+        type="secondary",
+        use_container_width=True,
+        key="erp_tb_refresh",
+    ):
+        if not active_script_url:
+            st.warning("연결된 구글 시트 Apps Script URL이 없습니다.")
+        else:
+            with st.spinner("구글 시트 최신 데이터 불러오는 중..."):
+                ok_rf, msg_rf = sync_mod.pull_from_google_sheet(active_script_url, sel_year, sel_month)
+            st.cache_data.clear()
+            _clear_broker_form_state()
+            if ok_rf:
+                st.session_state["main_flash_msg"] = msg_rf
+                st.rerun()
+            else:
+                st.error(msg_rf)
+
+_m_flash = st.session_state.pop("main_flash_msg", "")
+if _m_flash:
+    st.success(_m_flash)
+
+# 단일 모달 디스패치 (한 번에 하나의 @st.dialog만 안전 실행)
+_dlg_to_open = st.session_state.get("active_dialog")
+if _dlg_to_open == "expiring":
+    st.session_state["active_dialog"] = None
     renewals_mod.show_renewal_status_dialog(
         units,
         active_script_url,
         clear_caches_fn=_clear_broker_form_state,
     )
-
-# 대시보드 상단 재계약 일정·진행현황 바로가기 바 (재계약 관리 화면 제외, 해당 화면에 전용 바 있음)
-if active_view != "renewal":
-    al_c1, al_c2 = st.columns([2.2, 1.0])
-    with al_c1:
-        if st.button(
-            f"🔔 재계약 일정·진행현황 (만기임박 {len(expiring_90_units)}건)",
-            type="primary" if expiring_90_units else "secondary",
-            use_container_width=True,
-            key="top_open_renewal_dlg",
-        ):
-            st.session_state["open_renewal_dialog"] = True
-            st.rerun()
-    with al_c2:
-        if st.button(
-            "🔄 재계약·연장 관리",
-            use_container_width=True,
-            key="top_go_renewal_view",
-        ):
-            st.session_state["sidebar_view"] = "renewal"
-            st.rerun()
-
-    _m_flash = st.session_state.pop("main_flash_msg", "")
-    if _m_flash:
-        st.success(_m_flash)
+elif _dlg_to_open == "recent_renewals":
+    st.session_state["active_dialog"] = None
+    renewals_mod.show_recent_renewals_dialog(
+        units,
+        active_script_url,
+    )
+elif _dlg_to_open == "recent_new":
+    st.session_state["active_dialog"] = None
+    renewals_mod.show_recent_new_contracts_dialog(units)
 
 if active_view == "renewal":
     renewals_mod.render_renewal_management_view(
@@ -1356,19 +1568,9 @@ if active_view == "renewal":
     st.stop()
 
 if active_view == "table":
-    st.markdown(
-        f'<div class="view-banner">'
-        f'<div>'
-        f'<div class="view-banner-title">📊 전체 39가구 통합 현황표</div>'
-        f'<div class="view-banner-sub">{sel_year}년 {sel_month}월 기준 · PC/스마트폰 모두 한눈에 조회 · 손가락으로 확대·좌우 스크롤 가능</div>'
-        f'</div>'
-        f'</div>',
-        unsafe_allow_html=True,
-    )
-
     tb_c1, tb_c2, tb_c3, tb_c4 = st.columns([1.0, 0.9, 1.0, 1.3])
     with tb_c1:
-        if st.button("← 기본 대시보드로", use_container_width=True, key="back_from_table"):
+        if st.button("← 대시보드", use_container_width=True, key="back_from_table"):
             st.session_state["sidebar_view"] = "main"
             st.rerun()
     with tb_c2:
@@ -1485,21 +1687,7 @@ if active_view == "table":
     st.stop()
 
 elif active_view == "add":
-    st.markdown(
-        '<div class="view-banner">'
-        '<div>'
-        '<div class="view-banner-title">➕ 새 호실 · 임대차 계약 추가</div>'
-        '<div class="view-banner-sub">신규 호실이나 계약 정보를 입력하면 즉시 대시보드에 반영되며, 사이드바에서 구글 시트에도 저장할 수 있습니다.</div>'
-        '</div>'
-        '</div>',
-        unsafe_allow_html=True,
-    )
-
-    if st.button("← 기본 대시보드로 돌아가기", key="back_from_add"):
-        st.session_state["sidebar_view"] = "main"
-        st.rerun()
-
-    pad_l, form_mid, pad_r = st.columns([0.4, 3.2, 0.4])
+    pad_l, form_mid, pad_r = st.columns([0.3, 3.4, 0.3])
     with form_mid:
         with st.form("add_new_contract_full"):
             st.markdown('<div class="form-sec-title">① 호실 · 임차인 기본 정보</div>', unsafe_allow_html=True)
