@@ -87,9 +87,20 @@ def load_primary_brokers_cached(script_url: str, cache_ver: str = "7.0") -> List
     return sync_mod.fetch_primary_brokers(script_url)
 
 
+@st.cache_resource(show_spinner=False)
+def hydrate_sheet_once_per_boot(script_url: str, year: int, month: int, boot_ver: str = "7.3") -> Tuple[bool, str]:
+    """Streamlit Cloud 컨테이너 기동/재부팅 시 1회 구글 시트 전체 탭(39가구·재계약이력 등)을 자동 복원합니다."""
+    if not script_url:
+        return False, ""
+    try:
+        return sync_mod.pull_from_google_sheet(script_url, year, month)
+    except Exception as e:
+        return False, str(e)
+
+
 @st.cache_data(ttl=60, show_spinner=False)
-def hydrate_renewals_cached(script_url: str, cache_ver: str = "7.0") -> Tuple[bool, int]:
-    """Streamlit Cloud 재부팅 시에도 구글 시트 '재계약이력' 탭 데이터를 자동으로 내장 DB에 복원합니다."""
+def hydrate_renewals_cached(script_url: str, cache_ver: str = "7.3") -> Tuple[bool, int]:
+    """구글 시트 '재계약이력' 탭 데이터를 최신 상태로 내장 DB에 동기화합니다."""
     if not script_url:
         return False, 0
     ok, cnt, _ = sync_mod.fetch_renewals_from_sheet(script_url)
@@ -1242,6 +1253,7 @@ with st.sidebar:
 sel_year = int(st.session_state["sel_year"])
 sel_month = int(st.session_state["sel_month"])
 if active_script_url:
+    hydrate_sheet_once_per_boot(active_script_url, sel_year, sel_month)
     hydrate_renewals_cached(active_script_url)
 units = db.get_contracts_with_status(sel_year, sel_month)
 metrics = db.compute_dashboard_metrics(units)

@@ -424,15 +424,25 @@ def get_contracts_with_status(year: int, month: int) -> List[Dict[str, Any]]:
         # 계약 만기 및 연장확정 배지 계산
         start_dt = parse_date_safe(c["start_date"])
         exp_date = parse_date_safe(c["expiry_date"])
+        # 완료된 재계약 이력의 새 만기일이 현재 만기일보다 최신이면 배지 판별에도 반영
+        rn_start_dt = parse_date_safe(latest_rn.get("new_start_date", "")) if c["is_renewal_completed"] else None
+        rn_exp_dt = parse_date_safe(latest_rn.get("new_expiry_date", "")) if c["is_renewal_completed"] else None
+        eff_exp_date = exp_date
+        eff_start_dt = start_dt
+        if rn_exp_dt and (exp_date is None or rn_exp_dt > exp_date):
+            eff_exp_date = rn_exp_dt
+            if rn_start_dt:
+                eff_start_dt = rn_start_dt
+
         c["expiry_days"] = None
         c["expiry_state"] = "none"  # extended / expired / soon / normal / none
         c["expiry_badge"] = "만기 미입력"
         c["is_expiring_2m"] = False
-        if exp_date:
-            delta = (exp_date - today).days
-            exp_iso = exp_date.isoformat()
+        if eff_exp_date:
+            delta = (eff_exp_date - today).days
+            exp_iso = eff_exp_date.isoformat()
             c["expiry_days"] = delta
-            is_pre_extended = (start_dt is not None and start_dt > today and delta >= 0)
+            is_pre_extended = (eff_start_dt is not None and eff_start_dt > today and delta >= 0)
             if is_pre_extended:
                 c["expiry_state"] = "extended"
                 c["expiry_badge"] = f"✅ 연장확정 (만기 {exp_iso} · D-{delta})"
