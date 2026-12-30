@@ -669,6 +669,27 @@ st.markdown(
             font-weight: 600 !important;
         }}
 
+        /* 메인화면 전용 구글 캘린더 바로가기 버튼 */
+        .st-key-home_gcal_btn_wrap .stButton button,
+        .st-key-home_gcal_btn_wrap .stButton button[data-testid="stBaseButton-secondary"],
+        .st-key-home_gcal_btn_wrap .stButton button[kind="secondary"] {{
+            background: linear-gradient(135deg, #1D4ED8 0%, #0EA5E9 100%) !important;
+            border: 1px solid #1E40AF !important;
+            color: #FFFFFF !important;
+            box-shadow: 0 3px 10px rgba(29, 78, 216, 0.22) !important;
+            font-weight: 800 !important;
+        }}
+        .st-key-home_gcal_btn_wrap .stButton button:hover {{
+            filter: brightness(1.07) !important;
+            transform: translateY(-1px) !important;
+            box-shadow: 0 6px 14px rgba(14, 165, 233, 0.3) !important;
+        }}
+        .st-key-home_gcal_btn_wrap .stButton button *,
+        .st-key-home_gcal_btn_wrap .stButton button p {{
+            color: #FFFFFF !important;
+            font-weight: 800 !important;
+        }}
+
         /* 툴팁 & 모달 다이얼로그 가독성 */
         [data-testid="stTooltipContent"] {{
             background-color: #0F172A !important;
@@ -1676,9 +1697,10 @@ with st.sidebar:
                 _go_page(pk)
 
     # 5) 주메뉴 드롭다운: 일정·법령 지원
-    support_pages = {"calendar", "law"}
+    support_pages = {"google_calendar", "calendar", "law"}
     with st.expander("일정·법령 지원", expanded=(cur_page in support_pages)):
         for pk, plbl in [
+            ("google_calendar", "📅 구글 캘린더 전체화면"),
             ("calendar", "만기·재계약 일정 캘린더"),
             ("law", "임대차 법령·판례 조회"),
         ]:
@@ -1863,12 +1885,21 @@ if current_page != "총괄 대시보드":
             st.session_state["active_dialog"] = "ongoing_kakao"
             st.rerun()
 else:
-    dh_l, dh_r = st.columns([2.2, 1.0])
+    all_scheds_cnt = len(db.list_schedules())
+    dh_l, dh_m, dh_r = st.columns([1.45, 0.95, 0.95])
     with dh_l:
         st.caption(
-            f"진행 중(미완료) 현장·카톡 연계 건 {len(ongoing_kakao_items)}건 · "
-            "우측 버튼으로 언제든 최신일 순 현황 팝업을 확인할 수 있습니다."
+            f"진행 중 현장·카톡 {len(ongoing_kakao_items)}건 · 등록 일정 {all_scheds_cnt}건"
         )
+    with dh_m:
+        with st.container(key="home_gcal_btn_wrap"):
+            if st.button(
+                "📅 구글 캘린더 일정관리",
+                type="secondary",
+                use_container_width=True,
+                key="home_open_gcal_btn",
+            ):
+                _go_page("google_calendar")
     with dh_r:
         if st.button(
             f"🔔 진행 중 현황 팝업 ({len(ongoing_kakao_items)}건)",
@@ -2779,6 +2810,227 @@ elif current_page == "repairs":
                 st.rerun()
 
 # ------------------------------------------------------------------------------
+# PAGE 4-0: 📅 구글 캘린더 전체화면 일정관리 (100% 풀폭 임베드 + 일정 등록·관리·만기 연동)
+# ------------------------------------------------------------------------------
+elif current_page == "google_calendar":
+    pro_email = db.get_setting("pro_google_email", db.DEFAULT_PRO_GOOGLE_EMAIL)
+    st.markdown(
+        f'<div class="page-sec-bar">'
+        f'<span class="page-sec-title">📅 구글 캘린더 전체 일정관리</span>'
+        f'<span class="page-sec-sub">연동 계정: {html_lib.escape(pro_email)} · 월간·주간·일정표 전환 및 실시간 일정 등록</span>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+    gc_mode_map = {"월간 보기": "MONTH", "주간 보기": "WEEK", "일정 목록": "AGENDA"}
+    if st.session_state.get("gcal_view_mode") not in gc_mode_map:
+        st.session_state["gcal_view_mode"] = "월간 보기"
+
+    gc_top1, gc_top2, gc_top3 = st.columns([1.45, 1.0, 1.0])
+    with gc_top1:
+        picked_mode = st.radio(
+            "캘린더 보기 방식",
+            list(gc_mode_map.keys()),
+            index=list(gc_mode_map.keys()).index(st.session_state["gcal_view_mode"]),
+            horizontal=True,
+            label_visibility="collapsed",
+            key="gcal_mode_radio",
+        )
+        if picked_mode != st.session_state["gcal_view_mode"]:
+            st.session_state["gcal_view_mode"] = picked_mode
+            st.rerun()
+    with gc_top2:
+        st.link_button(
+            "➕ 구글 캘린더에 바로 등록 ↗",
+            "https://calendar.google.com/calendar/render?action=TEMPLATE",
+            use_container_width=True,
+        )
+    with gc_top3:
+        st.link_button(
+            "🌐 구글 캘린더 새 창 열기 ↗",
+            "https://calendar.google.com/calendar/u/0/r",
+            use_container_width=True,
+        )
+
+    embed_mode = gc_mode_map[st.session_state["gcal_view_mode"]]
+    gcal_embed_url = (
+        f"https://calendar.google.com/calendar/embed"
+        f"?src={urllib.parse.quote(pro_email)}"
+        f"&src=ko.south_korea%23holiday%40group.v.calendar.google.com"
+        f"&ctz=Asia%2FSeoul"
+        f"&mode={embed_mode}"
+        f"&showTitle=0&showNav=1&showDate=1&showPrint=1&showTabs=1&showCalendars=1&showTz=0"
+    )
+    with st.container(border=True):
+        if hasattr(st, "iframe"):
+            st.iframe(gcal_embed_url, height=680)
+        else:
+            components.iframe(gcal_embed_url, height=680, scrolling=True)
+
+    with st.expander("⚙️ 연동 구글 캘린더 계정 변경 / 화면이 안 보일 때 안내", expanded=False):
+        st.caption(
+            "구글 캘린더가 로그인 화면으로 보이거나 비어 있다면, 현재 브라우저에서 해당 구글 계정에 로그인되어 있는지 확인하거나 "
+            "우측 상단 [🌐 구글 캘린더 새 창 열기 ↗]를 이용해 주세요."
+        )
+        em_c1, em_c2 = st.columns([2.2, 1.0])
+        with em_c1:
+            new_gcal_email = st.text_input(
+                "연동할 구글 캘린더 이메일",
+                value=pro_email,
+                key="gcal_page_email_inp",
+            )
+        with em_c2:
+            st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+            if st.button("계정 저장", type="primary", use_container_width=True, key="gcal_page_email_save"):
+                clean_em = new_gcal_email.strip() or db.DEFAULT_PRO_GOOGLE_EMAIL
+                db.set_setting("pro_google_email", clean_em)
+                st.session_state["main_flash_msg"] = f"구글 캘린더 연동 계정을 '{clean_em}'(으)로 저장했습니다."
+                st.rerun()
+
+    # 전체 일정 통합 관리 3탭 (새 일정 등록 · 등록 일정 관리 · 만기 임박 캘린더 연동)
+    gcal_schedules = db.list_schedules()
+    gtab1, gtab2, gtab3 = st.tabs(
+        [
+            "➕ 새 일정 등록 & 구글 캘린더 추가",
+            f"📋 등록된 일정 관리 ({len(gcal_schedules)}건)",
+            f"⏰ 만기 임박 일정 연동 ({len(expiring_90_units)}건)",
+        ]
+    )
+
+    with gtab1:
+        g_dong_opts = ["공통"] + renewals_mod.get_dong_options(units)
+        g_dong = st.selectbox("동 선택 (선택 시 해당 동 호실 자동 연동)", g_dong_opts, key="gcal_dong_linked")
+        if g_dong == "공통":
+            g_room_codes = ["공통"]
+            g_room_lbls = {"공통": "공통 (건물 전체)"}
+        else:
+            g_dong_units = renewals_mod.get_sorted_rooms_for_dong(units, g_dong)
+            g_room_codes = ["공통"] + [str(u["room"]).replace("호", "").strip() for u in g_dong_units]
+            g_room_lbls = {"공통": f"{g_dong} 공통"}
+            for u in g_dong_units:
+                rc = str(u["room"]).replace("호", "").strip()
+                g_room_lbls[rc] = renewals_mod.format_room_option_label(u)
+
+        with st.form(f"gcal_add_sched_form_{g_dong}"):
+            gs1, gs2 = st.columns(2)
+            with gs1:
+                g_room = st.selectbox(
+                    "호실 선택",
+                    g_room_codes,
+                    format_func=lambda x: g_room_lbls.get(x, f"{x}호"),
+                )
+                g_date = st.date_input(
+                    "일정 날짜",
+                    value=today,
+                    min_value=DATE_PICKER_MIN,
+                    max_value=DATE_PICKER_MAX,
+                    format="YYYY-MM-DD",
+                )
+            with gs2:
+                g_title = st.text_input("일정 제목", placeholder="예: B동 401호 신규계약 / A동 203호 퇴실 점검")
+            g_desc = st.text_area("상세 메모 (부동산 담당자, 연락처, 준비사항 등)", height=75)
+            g_sync_now = st.checkbox("저장 시 구글 시트 [일정관리] 탭에도 즉시 반영", value=bool(active_script_url))
+            if st.form_submit_button("💾 일정 저장하기", type="primary", use_container_width=True):
+                if not g_title.strip():
+                    st.error("일정 제목을 입력해 주세요.")
+                else:
+                    rm_save = g_room.strip() or "공통"
+                    db.add_schedule(g_dong, rm_save, g_title.strip(), g_date.isoformat(), g_desc.strip())
+                    if g_sync_now and active_script_url:
+                        sync_mod.push_to_google_sheet(active_script_url, sel_year, sel_month)
+                    st.session_state["last_created_gcal_url"] = make_gcal_url(
+                        g_dong, rm_save, g_title.strip(), g_date.isoformat(), g_desc.strip()
+                    )
+                    st.session_state["last_created_gcal_title"] = f"{g_date.isoformat()} · {g_title.strip()}"
+                    st.cache_data.clear()
+                    st.rerun()
+
+        last_gc_url = st.session_state.get("last_created_gcal_url", "")
+        last_gc_ttl = st.session_state.get("last_created_gcal_title", "")
+        if last_gc_url:
+            st.success(f"일정 저장 완료: **{last_gc_ttl}** — 아래 버튼으로 구글 캘린더에도 바로 추가하세요.")
+            st.link_button(
+                f"📅 '{last_gc_ttl}' 구글 캘린더에 추가하기 ↗",
+                last_gc_url,
+                type="primary",
+                use_container_width=True,
+            )
+
+    with gtab2:
+        g_years = sorted(
+            {str(s.get("event_date") or "")[:4] for s in gcal_schedules if len(str(s.get("event_date") or "")) >= 4},
+            reverse=True,
+        )
+        g_yr_flt = st.selectbox("일정 연도 필터", ["전체"] + g_years, key="gcal_sched_yr_flt") if g_years else "전체"
+        g_shown = [
+            s for s in gcal_schedules
+            if g_yr_flt == "전체" or str(s.get("event_date") or "").startswith(g_yr_flt)
+        ]
+        if not g_shown:
+            st.info("등록된 일정이 없습니다. 왼쪽 탭에서 새 일정을 등록해 보세요.")
+        else:
+            for s in g_shown:
+                glink = make_gcal_url(
+                    s["dong"] or "공통",
+                    s["room"] or "공통",
+                    s["title"] or "",
+                    s["event_date"] or "",
+                    s["description"] or "",
+                )
+                desc_part = (" · " + html_lib.escape(str(s["description"]))) if s.get("description") else ""
+                sc_info, sc_del = st.columns([4.6, 0.9])
+                with sc_info:
+                    st.markdown(
+                        f'<div class="unit-card" style="--card-accent:#1D4ED8; margin-bottom:6px;">'
+                        f'<div class="unit-head">'
+                        f'<div class="unit-title">{html_lib.escape(str(s["title"]))}</div>'
+                        f'<span class="pill pill-rep-done">{html_lib.escape(str(s["event_date"]))}</span>'
+                        f'</div>'
+                        f'<div style="font-size:0.86rem; color:#334155;">{html_lib.escape(str(s["dong"]))} {html_lib.escape(str(s["room"]))}{desc_part}</div>'
+                        f'<div class="quick-link-row"><a class="qlink qlink-call" href="{glink}" target="_blank">📅 구글 캘린더에 추가 ↗</a></div>'
+                        f'</div>',
+                        unsafe_allow_html=True,
+                    )
+                with sc_del:
+                    st.markdown("<div style='height:18px;'></div>", unsafe_allow_html=True)
+                    if st.button("삭제", key=f"gcal_del_sc_{s['id']}", use_container_width=True):
+                        db.delete_schedule(int(s["id"]))
+                        st.rerun()
+
+    with gtab3:
+        if not expiring_90_units:
+            st.success("현재 90일 이내 만기 임박 호실이 없습니다.")
+        else:
+            st.caption("만기 임박 호실의 계약 만기일을 클릭 한 번으로 구글 캘린더 일정에 등록할 수 있습니다.")
+            for u in expiring_90_units:
+                exp_d = str(u.get("expiry_date") or "")
+                glink_exp = make_gcal_url(
+                    u["dong"],
+                    u["room"],
+                    f"계약 만기 ({u['tenant_name']})",
+                    exp_d,
+                    f"임차인: {u['tenant_name']} | 연락처: {u.get('phone', '')} | 보증금: {db.format_won(u['deposit'])} | 월세: {db.format_won(u['rent'])}",
+                )
+                ec_l, ec_r = st.columns([3.8, 1.3])
+                with ec_l:
+                    st.markdown(
+                        f'<div class="unit-card" style="--card-accent:#D97706; margin-bottom:6px;">'
+                        f'<div class="unit-head">'
+                        f'<div class="unit-title">{html_lib.escape(u["room_label"])} <span class="unit-tenant">{html_lib.escape(u["tenant_name"])}</span></div>'
+                        f'<span class="pill pill-exp-red">만기 {html_lib.escape(exp_d)}</span>'
+                        f'</div>'
+                        f'<div class="quick-link-row"><a class="qlink qlink-call" href="{glink_exp}" target="_blank">📅 만기일 구글 캘린더 등록 ↗</a></div>'
+                        f'</div>',
+                        unsafe_allow_html=True,
+                    )
+                with ec_r:
+                    st.markdown("<div style='height:18px;'></div>", unsafe_allow_html=True)
+                    if st.button("재계약 관리 →", key=f"gcal_go_rn_{u['id']}", use_container_width=True):
+                        st.session_state["renewal_selected_dong"] = u["dong"]
+                        st.session_state["renewal_selected_room"] = u["room"]
+                        _go_page("renewal")
+
+# ------------------------------------------------------------------------------
 # PAGE 4: 만기·재계약 일정 캘린더 (만기임박 관리 + 일정 등록 2015~2050 + 구글 캘린더)
 # ------------------------------------------------------------------------------
 elif current_page == "calendar":
@@ -2789,6 +3041,8 @@ elif current_page == "calendar":
         '</div>',
         unsafe_allow_html=True,
     )
+    if st.button("📅 구글 캘린더 전체화면으로 크게 보기 →", type="primary", use_container_width=True, key="cal_go_gcal_fs"):
+        _go_page("google_calendar")
     renewals_mod.render_expiring_schedule_section(
         units=units,
         active_script_url=active_script_url,
