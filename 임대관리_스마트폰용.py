@@ -27,7 +27,7 @@ if (
     getattr(sync_mod, "SYNC_VER", "") != "9.0"
     or getattr(renewals_mod, "RENEWALS_VER", "") != "9.0"
     or getattr(kakao_mod, "KAKAO_VER", "") != "9.2"
-    or getattr(ai_qa_mod, "AI_QA_VER", "") != "1.0"
+    or getattr(ai_qa_mod, "AI_QA_VER", "") != "1.1"
 ):
     db = importlib.reload(db)
     sync_mod = importlib.reload(sync_mod)
@@ -305,7 +305,11 @@ st.markdown(
             font-weight: 700 !important;
         }}
         /* 사이드바 전용 컬러 버튼: ✨ 제미나이 AI 질의응답 (딥 인디고·에메랄드 그라데이션 + 샴페인 골드 테두리 + 광택 호버) */
-        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa button {{
+        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button,
+        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button[data-testid="stBaseButton-primary"],
+        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button[data-testid="stBaseButton-secondary"],
+        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button[kind="primary"],
+        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button[kind="secondary"] {{
             background: linear-gradient(135deg, #1E3A8A 0%, #0F766E 100%) !important;
             border: 1.5px solid #D4AF37 !important;
             border-radius: 9px !important;
@@ -317,7 +321,7 @@ st.markdown(
             overflow: hidden !important;
             transition: all 0.22s ease !important;
         }}
-        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa button::after {{
+        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button::after {{
             content: "" !important;
             position: absolute !important;
             top: 0 !important;
@@ -329,17 +333,17 @@ st.markdown(
             transition: left 0.45s ease !important;
             pointer-events: none !important;
         }}
-        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa button:hover {{
+        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button:hover {{
             background: linear-gradient(135deg, #1D4ED8 0%, #0D9488 100%) !important;
             border-color: #F3D97C !important;
             box-shadow: 0 5px 15px rgba(15, 118, 110, 0.34), 0 0 0 1px rgba(212, 175, 55, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.32) !important;
             transform: translateY(-1px) !important;
         }}
-        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa button:hover::after {{
+        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button:hover::after {{
             left: 130% !important;
         }}
-        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa button *,
-        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa button p {{
+        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button *,
+        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button p {{
             color: #FFFFFF !important;
             font-weight: 800 !important;
             letter-spacing: -0.01em !important;

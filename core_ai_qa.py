@@ -21,7 +21,7 @@ except Exception:
     genai_types = None
     HAS_GENAI = False
 
-AI_QA_VER = "1.0"
+AI_QA_VER = "1.1"
 
 # 2026년 기준 안정적·고성능 모델 우선 순위 + 404/503/429 자동 폴백
 QA_MODEL_CANDIDATES = [
@@ -443,16 +443,20 @@ def _render_copy_and_print_buttons(
 
     components.html(
         f"""
-        <div style="display:flex; gap:6px; justify-content:flex-end; align-items:center; width:100%; font-family:'Pretendard','Noto Sans KR',sans-serif;">
+        <style>
+          html, body {{ margin: 0; padding: 0; background: transparent; overflow: hidden; }}
+          * {{ box-sizing: border-box; }}
+        </style>
+        <div style="display:flex; gap:6px; justify-content:stretch; align-items:center; width:100%; padding:2px 1px; font-family:'Pretendard','Noto Sans KR',sans-serif;">
           <button id="cp_{safe_uid}" style="
-            flex:1; height:36px; border-radius:8px; border:1px solid #CBD5E1; background:#FFFFFF;
-            color:#1E293B; font-size:12.5px; font-weight:700; cursor:pointer; padding:0 8px;
+            flex:1; min-width:0; height:36px; border-radius:8px; border:1px solid #CBD5E1; background:#FFFFFF;
+            color:#1E293B; font-size:12px; font-weight:700; cursor:pointer; padding:0 6px;
             transition:all 0.15s ease; white-space:nowrap;">
             📋 복사
           </button>
           <button id="pr_{safe_uid}" style="
-            flex:1; height:36px; border-radius:8px; border:1px solid #CBD5E1; background:#F8FAFC;
-            color:#0F2942; font-size:12.5px; font-weight:700; cursor:pointer; padding:0 8px;
+            flex:1.15; min-width:0; height:36px; border-radius:8px; border:1px solid #CBD5E1; background:#F8FAFC;
+            color:#0F2942; font-size:12px; font-weight:700; cursor:pointer; padding:0 6px;
             transition:all 0.15s ease; white-space:nowrap;">
             🖨️ A4 인쇄
           </button>
@@ -523,7 +527,7 @@ def _render_report_card(
     md_bytes = _build_export_text(title, saved_at, question, answer, used_data, as_markdown=True).encode("utf-8-sig")
 
     with st.container(border=True):
-        top_l, top_r1, top_r2, top_r3 = st.columns([2.4, 1.15, 0.55, 0.55])
+        top_l, top_r1, top_r2, top_r3 = st.columns([1.95, 1.55, 0.55, 0.55])
         with top_l:
             data_badge = (
                 '<span style="background:#ECFDF5;color:#065F46;border:1px solid #6EE7B7;'
@@ -669,7 +673,7 @@ def render_ai_qa_page(
             '📚 저장된 질의응답 이력 (구글 시트 AI질의응답 탭 연동 · 최신순)</div>',
             unsafe_allow_html=True,
         )
-        bar_c1, bar_c2, bar_c3 = st.columns([2.7, 0.95, 0.65])
+        bar_c1, bar_c2, bar_c3 = st.columns([2.35, 1.15, 0.58])
         with bar_c1:
             picked_id = st.selectbox(
                 "저장된 질의응답 선택",
@@ -683,7 +687,7 @@ def render_ai_qa_page(
                 st.session_state["ai_qa_selected_id"] = picked_id
                 st.rerun()
         with bar_c2:
-            if st.button("+ 새 질의응답 시작", type="primary" if cur_sel != NEW_MODE_TOKEN else "secondary", use_container_width=True, key="ai_qa_new_btn"):
+            if st.button("+ 새 질의응답", type="primary" if cur_sel != NEW_MODE_TOKEN else "secondary", use_container_width=True, key="ai_qa_new_btn"):
                 st.session_state["ai_qa_selected_id"] = NEW_MODE_TOKEN
                 st.session_state.pop("ai_qa_draft", None)
                 st.session_state["ai_qa_question_input"] = ""
