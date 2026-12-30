@@ -22,7 +22,7 @@ except Exception:
     genai_types = None
     HAS_GENAI = False
 
-AI_QA_VER = "1.2"
+AI_QA_VER = "1.3"
 
 # 2026년 기준 안정적·고성능 모델 우선 순위 + 404/503/429 자동 폴백
 QA_MODEL_CANDIDATES = [
@@ -756,6 +756,7 @@ def render_ai_qa_page(
                 st.session_state["ai_qa_selected_id"] = NEW_MODE_TOKEN
                 st.session_state.pop("ai_qa_draft", None)
                 st.session_state["ai_qa_question_input"] = ""
+                st.session_state["ai_qa_voice_done_banner"] = False
                 st.rerun()
         with bar_c3:
             if st.button(
@@ -860,23 +861,25 @@ def render_ai_qa_page(
                     unsafe_allow_html=True,
                 )
 
-        # 2) 마이크 음성 입력 (st.audio_input + Gemini STT + MD5 해시 중복 방지)
+        # 2) 마이크 음성 입력 (st.audio_input + Gemini STT + MD5 해시 중복 방지 · 2단계 확인 후 전송)
         if hasattr(st, "audio_input"):
             st.markdown(
-                '<div style="border-top:1px dashed #E2E8F0;margin:6px 0 8px 0;"></div>',
+                '<div style="border-top:1px dashed #E2E8F0;margin:6px 0 10px 0;"></div>',
                 unsafe_allow_html=True,
             )
-            mic_c1, mic_c2 = st.columns([1.55, 1.0])
+            mic_c1, mic_c2 = st.columns([1.65, 1.0])
             with mic_c1:
                 audio_val = st.audio_input("🎤 마이크로 질문 말하기", key="ai_qa_audio_input")
             with mic_c2:
-                st.markdown("<div style='height:18px;'></div>", unsafe_allow_html=True)
-                voice_auto_ask = st.checkbox(
-                    "음성 인식 후 즉시 AI 답변 생성",
-                    value=True,
-                    key="ai_qa_voice_auto_ask",
+                st.markdown(
+                    '<div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:12px;'
+                    'padding:11px 13px;margin-top:24px;font-size:0.79rem;color:#334155;line-height:1.5;">'
+                    '<strong style="color:#0F2942;">음성 질문 2단계 진행</strong><br/>'
+                    '① 마이크를 눌러 질문 녹음 → 자동 텍스트 변환<br/>'
+                    '② 아래 입력창 확인·수정 후 <strong>[✨ AI 답변 생성]</strong> 클릭'
+                    '</div>',
+                    unsafe_allow_html=True,
                 )
-                st.caption("녹음을 멈추면 한국어 텍스트로 자동 변환됩니다.")
 
             if audio_val is None:
                 # 사용자가 녹음을 지우면 다음 녹음을 다시 받을 수 있게 해시 초기화
@@ -902,45 +905,11 @@ def render_ai_qa_page(
                                 st.error(err_stt)
                             else:
                                 st.session_state["ai_qa_question_input"] = transcript
-                                if voice_auto_ask:
-                                    ctx_v = (
-                                        build_hoegi_context_summary(units, metrics, sel_year, sel_month)
-                                        if use_39_data
-                                        else ""
-                                    )
-                                    with st.spinner("✨ 음성 질문을 바탕으로 AI 답변을 생성하는 중입니다..."):
-                                        ok_v, sug_t_v, ans_v, model_v, err_v = ask_gemini_qa(
-                                            question=transcript,
-                                            api_key=api_key,
-                                            context_text=ctx_v,
-                                            use_hoegi_mode=use_39_data,
-                                        )
-                                    if not ok_v:
-                                        st.error(err_v)
-                                    else:
-                                        st.session_state["ai_qa_draft"] = {
-                                            "question": transcript,
-                                            "answer": ans_v,
-                                            "suggested_title": sug_t_v,
-                                            "used_data": "예" if use_39_data else "아니오",
-                                            "generated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                                            "model_name": model_v,
-                                        }
-                                        st.session_state["ai_qa_save_title_input"] = sug_t_v
-                                        st.session_state["ai_qa_flash"] = (
-                                            f"🎤 음성 인식 및 AI 답변 생성 완료: \"{transcript[:45]}"
-                                            f"{'…' if len(transcript) > 45 else ''}\""
-                                        )
-                                        st.rerun()
-                                else:
-                                    st.session_state["ai_qa_flash"] = (
-                                        "🎤 음성 인식이 완료되어 질문 입력창에 반영했습니다. "
-                                        "내용을 확인·수정한 뒤 [✨ AI 답변 생성]을 눌러 주세요."
-                                    )
-                                    st.rerun()
+                                st.session_state["ai_qa_voice_done_banner"] = True
+                                st.rerun()
 
         st.markdown(
-            '<div style="font-size:0.88rem;font-weight:800;color:#0F2942;margin:8px 0 6px 0;">'
+            '<div style="font-size:0.88rem;font-weight:800;color:#0F2942;margin:10px 0 6px 0;">'
             '질문 입력</div>',
             unsafe_allow_html=True,
         )
@@ -954,6 +923,7 @@ def render_ai_qa_page(
                         "주택임대차보호법상 묵시적 갱신과 약식 문자 합의 연장의 법적 차이점(해지 통보 효력, "
                         "계약갱신청구권 사용 여부, 임대차신고 의무)을 표로 정리하고 임대인 주의사항을 알려줘."
                     )
+                    st.session_state["ai_qa_voice_done_banner"] = False
                     st.rerun()
             with qp2:
                 if st.button("예시) 만기 임박 호실 우선 대응", use_container_width=True, key="qa_ex_h2"):
@@ -961,6 +931,7 @@ def render_ai_qa_page(
                         "현재 회기동 39가구 데이터를 기준으로 만기가 임박하거나 확인이 필요한 호실의 우선순위를 정리하고, "
                         "임차인에게 보낼 재계약 협의 안내 문자 초안을 작성해 줘."
                     )
+                    st.session_state["ai_qa_voice_done_banner"] = False
                     st.rerun()
             with qp3:
                 if st.button("예시) 원상복구·퇴실 정산 특약", use_container_width=True, key="qa_ex_h3"):
@@ -968,6 +939,7 @@ def render_ai_qa_page(
                         "다가구 원룸/투룸 임대차 계약서에 꼭 넣어야 할 퇴실 청소비, 원상복구 범위, 중도퇴실 중개보수, "
                         "반려동물·흡연 금지 특약 문구를 실무용으로 정리해 줘."
                     )
+                    st.session_state["ai_qa_voice_done_banner"] = False
                     st.rerun()
             ph_text = (
                 "회기동 39가구 현황과 연계해 질문하세요 (예: B동 406호 연장 조건 검토, "
@@ -980,6 +952,7 @@ def render_ai_qa_page(
                         "대한민국 헌법 제23조 사유재산권의 보장과 공공복리에 의한 제한 요건, "
                         "정당한 보상의 원칙을 핵심 개념 중심으로 알기 쉽게 정리해 줘."
                     )
+                    st.session_state["ai_qa_voice_done_banner"] = False
                     st.rerun()
             with qp2:
                 if st.button("예시) 중장년 건강·혈압 관리", use_container_width=True, key="qa_ex_g2"):
@@ -987,6 +960,7 @@ def render_ai_qa_page(
                         "혈압과 혈당을 함께 안정적으로 관리하기 위한 식단·운동·수면 실천 수칙을 "
                         "하루 루틴 표로 알기 쉽게 정리해 줘."
                     )
+                    st.session_state["ai_qa_voice_done_banner"] = False
                     st.rerun()
             with qp3:
                 if st.button("예시) 최신 AI 도구 활용법", use_container_width=True, key="qa_ex_g3"):
@@ -994,11 +968,15 @@ def render_ai_qa_page(
                         "일상 업무에서 생성형 AI를 활용해 문서 요약, 일정 정리, 이메일 작성을 "
                         "효율적으로 자동화하는 핵심 팁을 알려줘."
                     )
+                    st.session_state["ai_qa_voice_done_banner"] = False
                     st.rerun()
             ph_text = (
                 "일반 Gemini처럼 무엇이든 자유롭게 질문하세요 (법률·역사·건강·IT·경제·생활 등 / "
                 "위 체크박스를 선택하면 회기동 39가구 데이터와 연동해 답변합니다)"
             )
+
+        if st.session_state.get("ai_qa_voice_done_banner"):
+            st.success("✅ 음성 변환 완료 — 아래 텍스트를 확인·수정한 뒤 [✨ AI 답변 생성] 버튼을 눌러 전송하세요.")
 
         question_text = st.text_area(
             "질문 내용",
@@ -1024,6 +1002,7 @@ def render_ai_qa_page(
             )
 
     if ask_clicked:
+        st.session_state["ai_qa_voice_done_banner"] = False
         q_clean = str(question_text or "").strip()
         if not q_clean:
             st.warning("질문 내용을 먼저 입력해 주세요.")
