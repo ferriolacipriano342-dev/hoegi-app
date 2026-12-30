@@ -25,7 +25,7 @@ import core_sync as sync_mod
 if (
     getattr(sync_mod, "SYNC_VER", "") != "8.0"
     or getattr(renewals_mod, "RENEWALS_VER", "") != "9.0"
-    or getattr(kakao_mod, "KAKAO_VER", "") != "9.0"
+    or getattr(kakao_mod, "KAKAO_VER", "") != "9.2"
 ):
     db = importlib.reload(db)
     sync_mod = importlib.reload(sync_mod)
@@ -64,17 +64,17 @@ if "law_query" not in st.session_state:
 if "law_target" not in st.session_state:
     st.session_state["law_target"] = "law"
 if "current_page" not in st.session_state:
-    st.session_state["current_page"] = "dashboard"
+    st.session_state["current_page"] = "총괄 대시보드"
+if st.session_state.get("current_page") == "dashboard":
+    st.session_state["current_page"] = "총괄 대시보드"
 if "sidebar_view" not in st.session_state:
     st.session_state["sidebar_view"] = "main"
 if "fullscreen_ref" not in st.session_state:
     st.session_state["fullscreen_ref"] = None  # None | "brokerage_fee" | "small_tenant"
 if "active_dialog" not in st.session_state:
     st.session_state["active_dialog"] = None
-if "open_renewal_dialog" not in st.session_state:
-    st.session_state["open_renewal_dialog"] = False
-if "renewal_dialog_auto_shown" not in st.session_state:
-    st.session_state["renewal_dialog_auto_shown"] = False
+if "ongoing_kakao_auto_shown" not in st.session_state:
+    st.session_state["ongoing_kakao_auto_shown"] = False
 
 
 def get_secret_apps_script_url() -> str:
@@ -219,7 +219,7 @@ st.markdown(
         }}
         .block-container {{
             max-width: 1360px !important;
-            padding-top: 1rem !important;
+            padding-top: 2.8rem !important;
             padding-bottom: 2.5rem !important;
             padding-left: 1.35rem !important;
             padding-right: 1.35rem !important;
@@ -227,7 +227,7 @@ st.markdown(
         }}
         @media (max-width: 768px) {{
             .block-container {{
-                padding-top: 1.1rem !important;
+                padding-top: 2.6rem !important;
                 padding-left: 0.65rem !important;
                 padding-right: 0.65rem !important;
             }}
@@ -1357,93 +1357,38 @@ if st.session_state.get("sidebar_view") == "renewal" and st.session_state.get("c
     st.session_state["current_page"] = "renewal"
     st.session_state["sidebar_view"] = "main"
 
-cur_page = st.session_state.get("current_page", "dashboard")
+cur_page = st.session_state.get("current_page", "총괄 대시보드")
+if cur_page == "dashboard":
+    cur_page = "총괄 대시보드"
+    st.session_state["current_page"] = "총괄 대시보드"
 cur_fs = st.session_state.get("fullscreen_ref")
 
 
 def _go_page(page_key: str) -> None:
+    target = "총괄 대시보드" if page_key in ("dashboard", "총괄 대시보드") else page_key
     st.session_state["fullscreen_ref"] = None
     st.session_state["active_dialog"] = None
-    st.session_state["current_page"] = page_key
-    st.session_state["sidebar_view"] = page_key if page_key in ("table", "add", "renewal") else "main"
+    st.session_state["current_page"] = target
+    st.session_state["sidebar_view"] = target if target in ("table", "add", "renewal") else "main"
     st.rerun()
 
 
 def _is_active(page_key: str) -> bool:
-    return (not cur_fs) and (cur_page == page_key)
+    target = "총괄 대시보드" if page_key in ("dashboard", "총괄 대시보드") else page_key
+    return (not cur_fs) and (cur_page == target)
 
 
 with st.sidebar:
     st.markdown(
-        '<div style="padding:2px 0 8px 0; border-bottom:1px solid #E2E8F0; margin-bottom:10px;">'
+        '<div style="padding:2px 0 8px 0; border-bottom:1px solid #E2E8F0; margin-bottom:8px;">'
         '<div style="font-size:0.68rem; font-weight:800; letter-spacing:0.14em; color:#B48A20;">HOEGI ERP</div>'
         '<div style="font-size:1.02rem; font-weight:800; color:#0F2942; margin-top:1px;">회기동 자산관리 메뉴</div>'
         '</div>',
         unsafe_allow_html=True,
     )
 
-    # 1) 총괄 대시보드 (최상단 단독 버튼)
-    if st.button(
-        "총괄 대시보드",
-        type="primary" if _is_active("dashboard") else "secondary",
-        use_container_width=True,
-        key="nav_pg_dashboard",
-    ):
-        _go_page("dashboard")
-
-    # 2) 주메뉴 드롭다운: 임대·계약 관리
-    lease_pages = {"table", "units", "renewal", "add", "recent_contracts"}
-    with st.expander("임대·계약 관리", expanded=(cur_page in lease_pages or cur_page == "dashboard")):
-        for pk, plbl in [
-            ("table", "전체 39가구 통합 표"),
-            ("units", "호실·수납 상세 관리"),
-            ("renewal", "재계약·연장 누적 관리"),
-            ("add", "새 호실·계약 추가"),
-            ("recent_contracts", "최근 재계약 / 신규계약 조회"),
-        ]:
-            if st.button(
-                plbl,
-                type="primary" if _is_active(pk) else "secondary",
-                use_container_width=True,
-                key=f"nav_pg_{pk}",
-            ):
-                _go_page(pk)
-
-    # 3) 주메뉴 드롭다운: 카톡방·현장 관리
-    field_pages = {"kakao_progress", "kakao_upload", "repairs"}
-    with st.expander("카톡방·현장 관리", expanded=(cur_page in field_pages)):
-        for pk, plbl in [
-            ("kakao_progress", "카톡방 진행·완료 현황"),
-            ("kakao_upload", "카톡방 대화 업로드 (AI 연계)"),
-            ("repairs", "수리·보수 및 정산 내역"),
-        ]:
-            if st.button(
-                plbl,
-                type="primary" if _is_active(pk) else "secondary",
-                use_container_width=True,
-                key=f"nav_pg_{pk}",
-            ):
-                _go_page(pk)
-
-    # 4) 주메뉴 드롭다운: 일정·법령 지원
-    support_pages = {"calendar", "law"}
-    with st.expander("일정·법령 지원", expanded=(cur_page in support_pages)):
-        for pk, plbl in [
-            ("calendar", "만기·재계약 일정 캘린더"),
-            ("law", "임대차 법령·판례 조회"),
-        ]:
-            if st.button(
-                plbl,
-                type="primary" if _is_active(pk) else "secondary",
-                use_container_width=True,
-                key=f"nav_pg_{pk}",
-            ):
-                _go_page(pk)
-
-    st.divider()
-
-    # 5) 하단 고정: 기준 연·월 및 시트 연동 (2020년 ~ max(2045, 현재연도+20) 동적 확장)
-    st.markdown('<div class="sb-sub-label">기준 연·월 및 시트 연동</div>', unsafe_allow_html=True)
+    # 1) 최상단 배치: 기준 연·월 및 시트 연동 (2020년 ~ max(2045, 현재연도+20) 동적 확장)
+    st.markdown('<div class="sb-sub-label" style="margin-top:2px !important;">기준 연·월 및 시트 연동</div>', unsafe_allow_html=True)
     max_dyn_year = max(2045, today.year + 20)
     year_opts = list(range(2020, max_dyn_year + 1))
     if sel_year not in year_opts:
@@ -1537,7 +1482,65 @@ with st.sidebar:
 
     st.divider()
 
-    # 기존 중개업소 · 매물 바로가기 & 실무 기준표 (100% 유지)
+    # 2) 총괄 대시보드 (단독 버튼)
+    if st.button(
+        "총괄 대시보드",
+        type="primary" if _is_active("총괄 대시보드") else "secondary",
+        use_container_width=True,
+        key="nav_pg_dashboard",
+    ):
+        _go_page("총괄 대시보드")
+
+    # 3) 주메뉴 드롭다운: 임대·계약 관리
+    lease_pages = {"table", "units", "renewal", "add", "recent_contracts"}
+    with st.expander("임대·계약 관리", expanded=(cur_page in lease_pages or cur_page == "총괄 대시보드")):
+        for pk, plbl in [
+            ("table", "전체 39가구 통합 표"),
+            ("units", "호실·수납 상세 관리"),
+            ("renewal", "재계약·연장 누적 관리"),
+            ("add", "새 호실·계약 추가"),
+            ("recent_contracts", "최근 재계약 / 신규계약 조회"),
+        ]:
+            if st.button(
+                plbl,
+                type="primary" if _is_active(pk) else "secondary",
+                use_container_width=True,
+                key=f"nav_pg_{pk}",
+            ):
+                _go_page(pk)
+
+    # 4) 주메뉴 드롭다운: 카톡방·현장 관리
+    field_pages = {"kakao_progress", "kakao_upload", "repairs"}
+    with st.expander("카톡방·현장 관리", expanded=(cur_page in field_pages)):
+        for pk, plbl in [
+            ("kakao_progress", "카톡방 진행·완료 현황"),
+            ("kakao_upload", "카톡방 대화 업로드 (AI 연계)"),
+            ("repairs", "수리·보수 및 정산 내역"),
+        ]:
+            if st.button(
+                plbl,
+                type="primary" if _is_active(pk) else "secondary",
+                use_container_width=True,
+                key=f"nav_pg_{pk}",
+            ):
+                _go_page(pk)
+
+    # 5) 주메뉴 드롭다운: 일정·법령 지원
+    support_pages = {"calendar", "law"}
+    with st.expander("일정·법령 지원", expanded=(cur_page in support_pages)):
+        for pk, plbl in [
+            ("calendar", "만기·재계약 일정 캘린더"),
+            ("law", "임대차 법령·판례 조회"),
+        ]:
+            if st.button(
+                plbl,
+                type="primary" if _is_active(pk) else "secondary",
+                use_container_width=True,
+                key=f"nav_pg_{pk}",
+            ):
+                _go_page(pk)
+
+    # 6) 기존 중개업소 · 매물 바로가기 & 실무 기준표 (100% 유지)
     with st.expander("중개업소 · 매물 · 기준표", expanded=False):
         primary_brokers = load_primary_brokers_cached(active_script_url)
 
@@ -1623,6 +1626,7 @@ common_unsettled_repairs = db.list_common_or_unsettled_repairs()
 unsettled_repairs_cnt = sum(
     1 for r in common_unsettled_repairs if str(r.get("settlement_status") or "정산완료") in ("영수증대기", "정산예정")
 )
+ongoing_kakao_items = kakao_mod.get_ongoing_kakao_items(units)
 
 with st.sidebar:
     csv_bytes_sb = sync_mod.export_units_to_csv_bytes(units, sel_year, sel_month)
@@ -1639,7 +1643,9 @@ with st.sidebar:
 # 4. 중앙 정렬 모던·럭셔리 메인 타이틀 배너 (본문 중복 메뉴 완전 제거)
 # ==============================================================================
 fullscreen_ref = st.session_state.get("fullscreen_ref")
-current_page = st.session_state.get("current_page", "dashboard")
+current_page = st.session_state.get("current_page", "총괄 대시보드")
+if current_page == "dashboard":
+    current_page = "총괄 대시보드"
 
 if active_script_url and last_sync_at:
     sync_capsule_txt = f"구글 시트 연동완료 ({last_sync_at[5:16]})"
@@ -1662,7 +1668,7 @@ st.markdown(
 )
 
 # ==============================================================================
-# 5. 전체화면 참고 안내 (요율표 / 소액임차인) 및 알림 메시지
+# 5. 전체화면 참고 안내 · 상시 '진행 중 현황 팝업' · 하위화면 고정 복귀 바
 # ==============================================================================
 if fullscreen_ref == "brokerage_fee":
     refs_mod.render_brokerage_fee_fullscreen()
@@ -1670,6 +1676,66 @@ if fullscreen_ref == "brokerage_fee":
 elif fullscreen_ref == "small_tenant":
     refs_mod.render_small_tenant_fullscreen()
     st.stop()
+
+# 첫 접속 시 진행 중인 카톡방 연계 건이 1건 이상 있으면 세션당 1회 자동 팝업
+if (
+    ongoing_kakao_items
+    and not st.session_state.get("ongoing_kakao_auto_shown", False)
+    and st.session_state.get("active_dialog") is None
+):
+    st.session_state["ongoing_kakao_auto_shown"] = True
+    st.session_state["active_dialog"] = "ongoing_kakao"
+
+# 메인 헤더 바로 아래 상시 유틸리티 바:
+# - 하위 화면: [← 처음화면(총괄 대시보드)으로 돌아가기] + [🔔 진행 중 현황 팝업 (N건)]
+# - 총괄 대시보드: [🔔 진행 중 현황 팝업 (N건)] 상시 노출
+if current_page != "총괄 대시보드":
+    ub_l, ub_r = st.columns([1.45, 1.0])
+    with ub_l:
+        if st.button(
+            "← 처음화면(총괄 대시보드)으로 돌아가기",
+            type="secondary",
+            use_container_width=True,
+            key="fixed_back_home_btn",
+        ):
+            st.session_state["current_page"] = "총괄 대시보드"
+            st.session_state["sidebar_view"] = "main"
+            st.session_state["fullscreen_ref"] = None
+            st.rerun()
+    with ub_r:
+        if st.button(
+            f"🔔 진행 중 현황 팝업 ({len(ongoing_kakao_items)}건)",
+            type="primary" if ongoing_kakao_items else "secondary",
+            use_container_width=True,
+            key="sub_open_ongoing_dlg",
+        ):
+            st.session_state["active_dialog"] = "ongoing_kakao"
+            st.rerun()
+else:
+    dh_l, dh_r = st.columns([2.2, 1.0])
+    with dh_l:
+        st.caption(
+            f"진행 중(미완료) 현장·카톡 연계 건 {len(ongoing_kakao_items)}건 · "
+            "우측 버튼으로 언제든 최신일 순 현황 팝업을 확인할 수 있습니다."
+        )
+    with dh_r:
+        if st.button(
+            f"🔔 진행 중 현황 팝업 ({len(ongoing_kakao_items)}건)",
+            type="primary" if ongoing_kakao_items else "secondary",
+            use_container_width=True,
+            key="home_open_ongoing_dlg",
+        ):
+            st.session_state["active_dialog"] = "ongoing_kakao"
+            st.rerun()
+
+# 단일 모달 디스패치
+if st.session_state.get("active_dialog") == "ongoing_kakao":
+    st.session_state["active_dialog"] = None
+    kakao_mod.show_ongoing_kakao_popup(
+        units=units,
+        active_script_url=active_script_url,
+        clear_caches_fn=_clear_broker_form_state,
+    )
 
 _m_flash = st.session_state.pop("main_flash_msg", "")
 if _m_flash:
@@ -1720,7 +1786,7 @@ elif current_page == "table":
         f'</div>',
         unsafe_allow_html=True,
     )
-    tb_c1, tb_c2, tb_c3, tb_c4 = st.columns([0.9, 1.0, 1.5, 1.0])
+    tb_c1, tb_c2, tb_c3 = st.columns([0.9, 1.0, 1.8])
     with tb_c1:
         t_dong = st.selectbox("동 선택", ["전체", "A동", "B동"], label_visibility="collapsed", key="tbl_dong_flt")
     with tb_c2:
@@ -1732,9 +1798,6 @@ elif current_page == "table":
         )
     with tb_c3:
         t_q = st.text_input("표 내 검색", placeholder="호실, 임차인명, 연락처, 비고 검색...", label_visibility="collapsed", key="tbl_q").strip()
-    with tb_c4:
-        if st.button("총괄 대시보드", use_container_width=True, key="back_from_table"):
-            _go_page("dashboard")
 
     t_rows = []
     for u in units:
@@ -2134,7 +2197,7 @@ def render_unit_card(u: Dict[str, Any]) -> None:
 # ------------------------------------------------------------------------------
 # PAGE 1: 총괄 대시보드 (전문가용 4단 압축 리디자인 — 핵심 재무 · 리스크 · 동별 총괄 · 현장 알림)
 # ------------------------------------------------------------------------------
-if current_page == "dashboard":
+if current_page == "총괄 대시보드":
     # 1단: 핵심 재무 KPI 카드 (4열)
     st.markdown(
         f'<div class="exec-sec-label"><span>01 · 핵심 재무 총괄</span><span>{sel_year}년 {sel_month}월 기준</span></div>'

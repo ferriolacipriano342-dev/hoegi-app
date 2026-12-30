@@ -44,7 +44,7 @@ except Exception:
     ImageOps = None
     HAS_PIL = False
 
-KAKAO_VER = "9.0"
+KAKAO_VER = "9.2"
 
 GEMINI_MODEL_CANDIDATES = [
     "gemini-3.5-flash-lite",
@@ -1249,4 +1249,218 @@ def show_kakao_progress_by_room_dialog(
         clear_caches_fn=clear_caches_fn,
         in_dialog=True,
     )
+
+
+# ==============================================================================
+# 7. 카톡방 진행 중 현황 전용 상시 팝업 (완료 제외 · 최신일 순 · 원클릭 완료처리/상세이동)
+# ==============================================================================
+ONGOING_EXCLUDED_STATUSES = {
+    "완료",
+    "정산완료",
+    "문자합의완료",
+    "계약서작성완료",
+    "임대차신고완료",
+}
+
+
+def _extract_concise_summary(rec: Dict[str, Any]) -> str:
+    sms = str(rec.get("sms_content") or "").strip()
+    if not sms:
+        return f"{rec.get('new_start_date') or '-'} ~ {rec.get('new_expiry_date') or '-'}"
+    parts: List[str] = []
+    for tag in ("요약", "확인필요", "보증금·조건", "의뢰부동산", "퇴실/만기일"):
+        m = re.search(rf"\[{re.escape(tag)}\]\s*([^\n]+)", sms)
+        if m:
+            val = m.group(1).strip()
+            if val and val not in ("없음", "-", "해당없음"):
+                if tag == "확인필요":
+                    parts.append(f"[확인필요] {val}")
+                elif tag == "요약":
+                    parts.append(val)
+                else:
+                    parts.append(f"{tag}: {val}")
+    if parts:
+        return " · ".join(parts[:3])
+    return sms.replace("\n", " ")[:140]
+
+
+def get_ongoing_kakao_items(units: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """카톡 연계 항목 중 완료/정산완료/신고완료 등을 모두 제외하고 '진행 중' 건만 최신일 순으로 추출합니다."""
+    items: List[Dict[str, Any]] = []
+
+    # 1) 호실별 진행 중 건 (재계약협의 / 퇴실예정 / 조기퇴실 / 공실 / 중개의뢰 / 확인필요 등)
+    groups = get_kakao_progress_room_groups(units)
+    for g in groups:
+        prog = str(g.get("progress_status") or "").strip()
+        if prog in ONGOING_EXCLUDED_STATUSES:
+            continue
+        latest = g["records"][0]
+        date_s = str(latest.get("created_at") or "")[:10] or str(latest.get("prev_expiry_date") or "")[:10] or "-"
+        sort_dt = str(latest.get("created_at") or date_s)
+        cat_lbl = str(g.get("category_label") or "재계약협의").strip()
+        # 괄호 중복 정리
+        cat_short = re.sub(r"\s*\([^)]*\)$", "", cat_lbl).strip() or cat_lbl
+        items.append(
+            {
+                "kind": "unit",
+                "uid": f"u_{g['dong']}_{g['room']}_{latest.get('history_id', '')}",
+                "date": date_s,
+                "sort_key": (date_s, sort_dt, int(latest.get("id") or 0)),
+                "category": cat_short,
+                "target": f"{g['room_label']} ({g['tenant_name']})",
+                "dong": g["dong"],
+                "room": g["room"],
+                "status": prog,
+                "needs_check": g.get("needs_check_text", ""),
+                "summary": _extract_concise_summary(latest),
+                "raw_rec": latest,
+            }
+        )
+
+    # 2) 수리 · 정산 미완료 건 (영수증대기 / 정산예정만 포함, 정산완료 제외)
+    for r in db.list_repairs():
+        s_stat = str(r.get("settlement_status") or "정산완료").strip()
+        if s_stat in ONGOING_EXCLUDED_STATUSES:
+            continue
+        rdate = str(r.get("repair_date") or "")[:10] or str(r.get("created_at") or "")[:10] or "-"
+        dong_s = str(r.get("dong") or "공통").strip()
+        room_s = str(r.get("room") or "공용부").replace("호", "").strip()
+        rm_disp = room_s if room_s in ("공통", "전체", "공용부") else f"{room_s}호"
+        cost_v = db.parse_int_safe(r.get("cost", 0))
+        cost_txt = f" ({db.format_won(cost_v)})" if cost_v > 0 else ""
+        desc_s = str(r.get("description") or "").strip()
+        summ_txt = f"{str(r.get('title') or '').strip()}{cost_txt}" + (f" · {desc_s}" if desc_s else "")
+        items.append(
+            {
+                "kind": "repair",
+                "uid": f"r_{r.get('id', '')}",
+                "date": rdate,
+                "sort_key": (rdate, str(r.get("created_at") or ""), int(r.get("id") or 0)),
+                "category": "수리·정산",
+                "target": f"{dong_s} {rm_disp}",
+                "dong": dong_s,
+                "room": room_s,
+                "status": s_stat,
+                "needs_check": "",
+                "summary": summ_txt,
+                "raw_rec": r,
+            }
+        )
+
+    # 등록일/발생일 기준 내림차순 (가장 최근일 순)
+    items.sort(key=lambda x: x["sort_key"], reverse=True)
+    return items
+
+
+@st.dialog("카톡방 진행 중 현황 (최신일 순)", width="large")
+def show_ongoing_kakao_popup(
+    units: List[Dict[str, Any]],
+    active_script_url: str,
+    clear_caches_fn: Optional[Callable[[], None]] = None,
+) -> None:
+    items = get_ongoing_kakao_items(units)
+    unit_cnt = sum(1 for x in items if x["kind"] == "unit")
+    repair_cnt = sum(1 for x in items if x["kind"] == "repair")
+
+    st.markdown(
+        f'<div style="display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:8px; margin-bottom:10px;">'
+        f'<div style="background:#F8FAFC; border:1px solid #E2E8F0; border-top:3px solid #0F2942; border-radius:8px; padding:8px 10px; text-align:center;">'
+        f'<div style="font-size:0.73rem; color:#64748B; font-weight:700;">전체 진행 중</div>'
+        f'<div style="font-size:1.15rem; color:#0F2942; font-weight:800;">{len(items)}건</div></div>'
+        f'<div style="background:#F8FAFC; border:1px solid #E2E8F0; border-top:3px solid #2563EB; border-radius:8px; padding:8px 10px; text-align:center;">'
+        f'<div style="font-size:0.73rem; color:#1E40AF; font-weight:700;">호실 · 계약 진행</div>'
+        f'<div style="font-size:1.15rem; color:#1D4ED8; font-weight:800;">{unit_cnt}건</div></div>'
+        f'<div style="background:#F8FAFC; border:1px solid #E2E8F0; border-top:3px solid #D97706; border-radius:8px; padding:8px 10px; text-align:center;">'
+        f'<div style="font-size:0.73rem; color:#92400E; font-weight:700;">수리 · 미정산</div>'
+        f'<div style="font-size:1.15rem; color:#B45309; font-weight:800;">{repair_cnt}건</div></div>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+    if not items:
+        st.success("현재 진행 중이거나 미정산된 카톡방 연계 건이 없습니다. (모든 건 처리 완료)")
+        return
+
+    flt = st.radio(
+        "진행 중 필터",
+        [f"전체 ({len(items)})", f"호실·계약 ({unit_cnt})", f"수리·정산 ({repair_cnt})"],
+        horizontal=True,
+        label_visibility="collapsed",
+        key="ong_dlg_flt",
+    )
+    shown = []
+    for it in items:
+        if flt.startswith("호실") and it["kind"] != "unit":
+            continue
+        if flt.startswith("수리") and it["kind"] != "repair":
+            continue
+        shown.append(it)
+
+    st.caption("완료된 항목은 자동 제외됩니다. [완료 처리] 시 구글 시트에 즉시 반영되어 목록에서 사라집니다.")
+
+    with st.container(height=420):
+        if not shown:
+            st.info("선택한 분류에 진행 중인 항목이 없습니다.")
+        for idx, it in enumerate(shown):
+            is_rep = it["kind"] == "repair"
+            accent = "#D97706" if is_rep else ("#DC2626" if it["needs_check"] else "#2563EB")
+            cat_bg = "#FEF3C7" if is_rep else "#EFF6FF"
+            cat_fg = "#92400E" if is_rep else "#1E40AF"
+            st_bg = "#FEF2F2" if (it["status"] == "영수증대기" or it["needs_check"]) else "#F1F5F9"
+            st_fg = "#B91C1C" if (it["status"] == "영수증대기" or it["needs_check"]) else "#334155"
+            chk_tag = (
+                ' <span style="background:#FEF2F2; color:#B91C1C; border:1px solid #FCA5A5; '
+                'padding:1px 6px; border-radius:999px; font-size:0.7rem; font-weight:800;">확인필요</span>'
+                if it["needs_check"]
+                else ""
+            )
+
+            c_card, c_done, c_go = st.columns([4.4, 0.95, 0.95])
+            with c_card:
+                st.markdown(
+                    f'<div style="background:#FFFFFF; border:1px solid #E2E8F0; border-left:3px solid {accent}; '
+                    f'border-radius:8px; padding:8px 11px; margin-bottom:4px; line-height:1.4;">'
+                    f'<div style="display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin-bottom:3px; font-size:0.78rem;">'
+                    f'<span style="color:#64748B; font-weight:700; font-variant-numeric:tabular-nums;">{html_lib.escape(it["date"])}</span>'
+                    f'<span style="color:#CBD5E1;">|</span>'
+                    f'<span style="background:{cat_bg}; color:{cat_fg}; padding:1px 7px; border-radius:999px; font-size:0.72rem; font-weight:700;">{html_lib.escape(it["category"])}</span>'
+                    f'<b style="color:#0F172A; font-size:0.86rem;">{html_lib.escape(it["target"])}</b>'
+                    f'<span style="background:{st_bg}; color:{st_fg}; padding:1px 7px; border-radius:999px; font-size:0.72rem; font-weight:700;">{html_lib.escape(it["status"])}</span>'
+                    f'{chk_tag}'
+                    f'</div>'
+                    f'<div style="font-size:0.79rem; color:#334155;">{html_lib.escape(it["summary"])}</div>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+            with c_done:
+                if st.button("완료 처리", key=f"ong_done_{idx}_{it['uid']}", use_container_width=True):
+                    if it["kind"] == "repair":
+                        upd_r = db.update_repair_settlement(int(it["raw_rec"]["id"]), "정산완료")
+                        if upd_r and active_script_url:
+                            sync_mod.push_repair_ledger_to_sheet(active_script_url, [upd_r])
+                    else:
+                        rec_copy = dict(it["raw_rec"])
+                        done_st = "계약서작성완료" if "정식" in str(rec_copy.get("contract_type") or "") else "문자합의완료"
+                        rec_copy["progress_status"] = done_st
+                        rec_copy["check_required"] = ""
+                        saved_rn = db.upsert_renewal(rec_copy)
+                        if active_script_url:
+                            sync_mod.push_renewal_records_to_sheet(active_script_url, [saved_rn])
+                    st.cache_data.clear()
+                    if clear_caches_fn:
+                        clear_caches_fn()
+                    st.session_state["active_dialog"] = "ongoing_kakao"
+                    st.rerun()
+            with c_go:
+                if st.button("상세 이동", key=f"ong_go_{idx}_{it['uid']}", type="primary", use_container_width=True):
+                    st.session_state["active_dialog"] = None
+                    st.session_state["fullscreen_ref"] = None
+                    if it["kind"] == "repair":
+                        st.session_state["current_page"] = "repairs"
+                    else:
+                        st.session_state["renewal_selected_dong"] = it["dong"]
+                        st.session_state["renewal_selected_room"] = it["room"]
+                        st.session_state["current_page"] = "renewal"
+                        st.session_state["sidebar_view"] = "renewal"
+                    st.rerun()
 
