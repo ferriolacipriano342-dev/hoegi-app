@@ -25,7 +25,7 @@ import core_sync as sync_mod
 if (
     getattr(sync_mod, "SYNC_VER", "") != "8.0"
     or getattr(renewals_mod, "RENEWALS_VER", "") != "8.1"
-    or getattr(kakao_mod, "KAKAO_VER", "") != "8.0"
+    or getattr(kakao_mod, "KAKAO_VER", "") != "8.1"
 ):
     db = importlib.reload(db)
     sync_mod = importlib.reload(sync_mod)

@@ -43,7 +43,13 @@ except Exception:
     ImageOps = None
     HAS_PIL = False
 
-KAKAO_VER = "8.0"
+KAKAO_VER = "8.1"
+
+GEMINI_MODEL_CANDIDATES = [
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+]
 
 UNIT_CATEGORY_OPTIONS = [
     "재계약협의",
@@ -444,14 +450,29 @@ def analyze_kakao_with_gemini(
 
     try:
         client = genai.Client(api_key=api_key)
-        resp = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=contents,
-            config=genai_types.GenerateContentConfig(
-                response_mime_type="application/json",
-                temperature=0.1,
-            ),
-        )
+        resp = None
+        used_model = ""
+        last_err = None
+        for model_name in GEMINI_MODEL_CANDIDATES:
+            try:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                    config=genai_types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=0.1,
+                    ),
+                )
+                used_model = model_name
+                break
+            except Exception as me:
+                last_err = me
+                err_s = str(me)
+                if "404" in err_s or "NOT_FOUND" in err_s:
+                    continue
+                raise
+        if resp is None:
+            raise last_err or RuntimeError("사용 가능한 Gemini 모델을 찾지 못했습니다.")
         raw_txt = _strip_json_fences(getattr(resp, "text", "") or "")
         parsed = json.loads(raw_txt)
         if not isinstance(parsed, dict):
@@ -459,7 +480,7 @@ def analyze_kakao_with_gemini(
         normalized = normalize_ai_result(parsed, units)
         normalized["file_names"] = file_names
         normalized["raw_excerpt"] = ("\n\n".join(text_blocks))[:2800]
-        return True, normalized, "AI 분석이 완료되었습니다."
+        return True, normalized, f"AI 분석이 완료되었습니다. ({used_model})"
     except Exception as e:
         return False, {}, f"Gemini AI 분석 중 오류가 발생했습니다: {e}"
 
@@ -687,7 +708,7 @@ def show_kakao_sync_dialog(
 
     st.caption(
         "카톡 단톡방 캡처 이미지(PNG·JPG), 요약 문서(PDF·DOCX), 대화 내보내기(TXT) 또는 텍스트 붙여넣기를 "
-        "Gemini 2.5 Flash AI가 자동 분석해 호실별 진행현황·수리내역·공통메모로 구조화합니다."
+        "Gemini AI가 자동 분석해 호실별 진행현황·수리내역·공통메모로 구조화합니다."
     )
 
     if not api_key:
@@ -738,7 +759,7 @@ def show_kakao_sync_dialog(
             disabled=(not bool(api_key)),
             key="kk_run_ai_btn",
         ):
-            with st.spinner("Gemini 2.5 Flash로 카톡 대화·첨부파일을 분석 중입니다..."):
+            with st.spinner("Gemini AI로 카톡 대화·첨부파일을 분석 중입니다..."):
                 ok_ai, result, msg_ai = analyze_kakao_with_gemini(
                     api_key=api_key,
                     uploaded_files=up_files or [],
