@@ -21,7 +21,7 @@ except Exception:
     genai_types = None
     HAS_GENAI = False
 
-AI_QA_VER = "2.1"
+AI_QA_VER = "2.2"
 
 # 2026년 기준 안정적·고성능 모델 우선 순위 + 404/503/429 자동 폴백
 QA_MODEL_CANDIDATES = [
@@ -382,13 +382,13 @@ def _render_realtime_voice_widget() -> None:
     fill: #FFFFFF;
   }
   .status-pill {
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 700;
     padding: 4px 10px;
     border-radius: 9999px;
     background: #F1F5F9;
-    color: #475569;
-    border: 1px solid #E2E8F0;
+    color: #334155;
+    border: 1px solid #CBD5E1;
     white-space: nowrap;
   }
   .status-pill.live {
@@ -407,11 +407,12 @@ def _render_realtime_voice_widget() -> None:
     border-color: #FDE68A;
   }
   .preview-bar {
-    font-size: 12.5px;
-    line-height: 1.5;
-    color: #475569;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.55;
+    color: #334155;
     background: #FFFFFF;
-    border: 1px solid #E2E8F0;
+    border: 1px solid #CBD5E1;
     border-radius: 9px;
     padding: 8px 11px;
     min-height: 36px;
@@ -1121,17 +1122,17 @@ def _render_report_card(
                 'border-radius:999px;padding:2px 9px;font-size:0.74rem;font-weight:800;">일반 AI 질의</span>'
             )
             model_pill = (
-                f'<span style="color:#64748B;font-size:0.74rem;font-weight:600;margin-left:6px;">· {html_lib.escape(model_name)}</span>'
+                f'<span style="color:#334155;font-size:0.78rem;font-weight:600;margin-left:6px;">· {html_lib.escape(model_name)}</span>'
                 if model_name
                 else ""
             )
             st.markdown(
                 f'<div style="padding:2px 0 4px 0;">'
-                f'<div style="font-size:1.12rem;font-weight:800;color:#0F2942;line-height:1.35;margin-bottom:5px;">'
+                f'<div style="font-size:1.15rem;font-weight:800;color:#0F2942;line-height:1.35;margin-bottom:5px;">'
                 f'{html_lib.escape(title)}</div>'
                 f'<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;">'
                 f'{data_badge}'
-                f'<span style="font-size:0.78rem;color:#64748B;font-weight:600;">{html_lib.escape(saved_at)}</span>'
+                f'<span style="font-size:0.8rem;color:#334155;font-weight:600;">{html_lib.escape(saved_at)}</span>'
                 f'{model_pill}'
                 f'</div></div>',
                 unsafe_allow_html=True,

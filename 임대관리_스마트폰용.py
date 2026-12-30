@@ -27,7 +27,7 @@ if (
     getattr(sync_mod, "SYNC_VER", "") != "9.0"
     or getattr(renewals_mod, "RENEWALS_VER", "") != "9.0"
     or getattr(kakao_mod, "KAKAO_VER", "") != "9.2"
-    or getattr(ai_qa_mod, "AI_QA_VER", "") != "2.1"
+    or getattr(ai_qa_mod, "AI_QA_VER", "") != "2.2"
 ):
     db = importlib.reload(db)
     sync_mod = importlib.reload(sync_mod)
@@ -207,28 +207,37 @@ components.html(
 # ==============================================================================
 # 2. PropTech ERP 디자인 시스템 (Pretendard / Noto Sans KR · 슬림 헤더 · 화이트 카드)
 # ==============================================================================
-FONT_SCALE_MAP = {"보통": 14.0, "크게": 15.2, "아주 크게": 16.5}
-BASE_FONT_PX = FONT_SCALE_MAP.get(st.session_state["font_mode"], 15.2)
+FONT_SCALE_MAP = {"보통": 14.5, "크게": 15.6, "아주 크게": 16.8}
+BASE_FONT_PX = FONT_SCALE_MAP.get(st.session_state["font_mode"], 15.6)
 
 st.markdown(
     f"""
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@500;600;700;800&display=swap" rel="stylesheet">
     <style>
-        /* 전역 ERP 타이포그래피 & 라이트 그레이 캔버스 */
+        /* 전역 ERP 타이포그래피 & 선명도·명암비 강화 */
         html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"], .main {{
             background-color: #F4F6F9 !important;
             color: #0F172A !important;
             font-family: 'Pretendard Variable', 'Pretendard', 'Noto Sans KR', -apple-system, BlinkMacSystemFont, 'Malgun Gothic', sans-serif !important;
             font-size: {BASE_FONT_PX}px;
+            font-weight: 500;
+            line-height: 1.55;
             color-scheme: light !important;
             touch-action: pinch-zoom pan-x pan-y !important;
-            -webkit-font-smoothing: antialiased;
-            -moz-osx-font-smoothing: grayscale;
+            -webkit-font-smoothing: antialiased !important;
+            -moz-osx-font-smoothing: grayscale !important;
+            text-rendering: optimizeLegibility !important;
             -webkit-text-size-adjust: 100%;
             overflow-x: clip !important;
+        }}
+        button, input, textarea, select, table, th, td, p, li, span, div {{
+            font-family: 'Pretendard Variable', 'Pretendard', 'Noto Sans KR', -apple-system, BlinkMacSystemFont, 'Malgun Gothic', sans-serif;
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+            text-rendering: optimizeLegibility;
         }}
         .block-container {{
             max-width: 1360px !important;
@@ -241,8 +250,19 @@ st.markdown(
         @media (max-width: 768px) {{
             .block-container {{
                 padding-top: 2.6rem !important;
-                padding-left: 0.65rem !important;
-                padding-right: 0.65rem !important;
+                padding-left: 0.7rem !important;
+                padding-right: 0.7rem !important;
+            }}
+            [data-testid="stMarkdownContainer"] p,
+            [data-testid="stMarkdownContainer"] li {{
+                font-size: max(14.5px, 0.96rem) !important;
+                line-height: 1.6 !important;
+                font-weight: 500 !important;
+            }}
+            [data-testid="stCaptionContainer"] p,
+            .stCaption {{
+                font-size: max(13px, 0.85rem) !important;
+                line-height: 1.5 !important;
             }}
         }}
 
@@ -259,7 +279,7 @@ st.markdown(
             fill: #0F172A !important;
         }}
 
-        /* 사이드바: 클린 ERP 네비게이션 */
+        /* 사이드바: 클린 ERP 네비게이션 + 대형 파스텔 헤더 */
         section[data-testid="stSidebar"] {{
             background-color: #FFFFFF !important;
             border-right: 1px solid #E2E8F0 !important;
@@ -267,25 +287,51 @@ st.markdown(
         section[data-testid="stSidebar"] * {{
             color: #0F172A !important;
         }}
+        .sb-brand-card {{
+            background: linear-gradient(135deg, #EFF6FF 0%, #F5F3FF 100%) !important;
+            border: 1px solid #DBEAFE !important;
+            border-radius: 12px !important;
+            padding: 14px 16px !important;
+            margin-bottom: 12px !important;
+            box-shadow: 0 2px 8px rgba(59, 130, 246, 0.08) !important;
+        }}
+        section[data-testid="stSidebar"] .sb-brand-eyebrow {{
+            font-size: 0.75rem !important;
+            font-weight: 700 !important;
+            letter-spacing: 0.12em !important;
+            color: #3B82F6 !important;
+            line-height: 1.25 !important;
+            margin-bottom: 4px !important;
+        }}
+        section[data-testid="stSidebar"] .sb-brand-title {{
+            font-size: 1.3rem !important;
+            font-weight: 800 !important;
+            color: #0F172A !important;
+            letter-spacing: -0.02em !important;
+            line-height: 1.25 !important;
+        }}
         section[data-testid="stSidebar"] .stCaption p,
         section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {{
-            color: #475569 !important;
-            font-weight: 500 !important;
-            font-size: 0.8rem !important;
+            color: #334155 !important;
+            font-weight: 600 !important;
+            font-size: 0.82rem !important;
+            line-height: 1.45 !important;
         }}
         section[data-testid="stSidebar"] .stButton button,
         section[data-testid="stSidebar"] .stLinkButton a {{
             padding-left: 8px !important;
             padding-right: 8px !important;
-            min-height: 38px !important;
-            height: 38px !important;
-            font-size: 0.84rem !important;
+            min-height: 39px !important;
+            height: 39px !important;
+            font-size: 0.86rem !important;
+            font-weight: 600 !important;
             white-space: nowrap !important;
             border-radius: 8px !important;
         }}
         section[data-testid="stSidebar"] .stButton button p,
         section[data-testid="stSidebar"] .stLinkButton a p {{
-            font-size: 0.84rem !important;
+            font-size: 0.86rem !important;
+            font-weight: 600 !important;
             white-space: nowrap !important;
             overflow: visible !important;
             text-overflow: clip !important;
@@ -304,22 +350,42 @@ st.markdown(
             color: #FFFFFF !important;
             font-weight: 700 !important;
         }}
-        /* 사이드바 전용 컬러 버튼: ✨ 제미나이 AI 질의응답 (딥 인디고·에메랄드 그라데이션 + 샴페인 골드 테두리 + 광택 호버) */
+        /* 사이드바 대형 멀티컬러 버튼: ✦ 제미나이 AI 질의응답 (로열블루→바이올렛→딥틸 + 대형 컬러 스파클 아이콘) */
+        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa {{
+            margin: 6px 0 10px 0 !important;
+        }}
         section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button,
         section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button[data-testid="stBaseButton-primary"],
         section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button[data-testid="stBaseButton-secondary"],
         section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button[kind="primary"],
         section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button[kind="secondary"] {{
-            background: linear-gradient(135deg, #1E3A8A 0%, #0F766E 100%) !important;
-            border: 1.5px solid #D4AF37 !important;
-            border-radius: 9px !important;
+            background: linear-gradient(135deg, #2563EB 0%, #7C3AED 54%, #0D9488 100%) !important;
+            border: 1.5px solid rgba(255, 255, 255, 0.28) !important;
+            border-radius: 14px !important;
             color: #FFFFFF !important;
-            min-height: 41px !important;
-            height: 41px !important;
-            box-shadow: 0 3px 10px rgba(30, 58, 138, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
+            min-height: 56px !important;
+            height: 56px !important;
+            padding: 0 14px !important;
+            gap: 9px !important;
+            box-shadow: 0 6px 16px rgba(37, 99, 235, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.28) !important;
             position: relative !important;
             overflow: hidden !important;
-            transition: all 0.22s ease !important;
+            transition: transform 0.2s ease, box-shadow 0.22s ease, filter 0.2s ease !important;
+        }}
+        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button::before {{
+            content: "" !important;
+            display: inline-block !important;
+            width: 28px !important;
+            height: 28px !important;
+            min-width: 28px !important;
+            border-radius: 999px !important;
+            background-color: rgba(255, 255, 255, 0.18) !important;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%23FEF08A'/%3E%3Cstop offset='48%25' stop-color='%23FFFFFF'/%3E%3Cstop offset='100%25' stop-color='%2367E8F9'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath fill='url(%23g)' d='M14 2.5C15.1 9.1 18.9 12.9 25.5 14C18.9 15.1 15.1 18.9 14 25.5C12.9 18.9 9.1 15.1 2.5 14C9.1 12.9 12.9 9.1 14 2.5Z'/%3E%3C/svg%3E") !important;
+            background-repeat: no-repeat !important;
+            background-position: center !important;
+            background-size: 20px 20px !important;
+            box-shadow: 0 0 10px rgba(254, 240, 138, 0.45) !important;
+            flex-shrink: 0 !important;
         }}
         section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button::after {{
             content: "" !important;
@@ -328,16 +394,15 @@ st.markdown(
             left: -75% !important;
             width: 50% !important;
             height: 100% !important;
-            background: linear-gradient(120deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.28) 50%, rgba(255,255,255,0) 100%) !important;
+            background: linear-gradient(120deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.32) 50%, rgba(255,255,255,0) 100%) !important;
             transform: skewX(-20deg) !important;
-            transition: left 0.45s ease !important;
+            transition: left 0.48s ease !important;
             pointer-events: none !important;
         }}
         section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button:hover {{
-            background: linear-gradient(135deg, #1D4ED8 0%, #0D9488 100%) !important;
-            border-color: #F3D97C !important;
-            box-shadow: 0 5px 15px rgba(15, 118, 110, 0.34), 0 0 0 1px rgba(212, 175, 55, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.32) !important;
-            transform: translateY(-1px) !important;
+            filter: brightness(1.07) !important;
+            box-shadow: 0 10px 22px rgba(124, 58, 237, 0.34), 0 0 0 2px rgba(255, 255, 255, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.36) !important;
+            transform: translateY(-2px) !important;
         }}
         section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button:hover::after {{
             left: 130% !important;
@@ -345,8 +410,10 @@ st.markdown(
         section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button *,
         section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa .stButton button p {{
             color: #FFFFFF !important;
+            font-size: 1.06rem !important;
             font-weight: 800 !important;
-            letter-spacing: -0.01em !important;
+            letter-spacing: -0.02em !important;
+            text-shadow: 0 1px 2px rgba(15, 23, 42, 0.22) !important;
         }}
         section[data-testid="stSidebar"] [data-testid="stExpander"] {{
             background-color: #F8FAFC !important;
@@ -359,19 +426,19 @@ st.markdown(
             padding: 6px 10px !important;
         }}
         section[data-testid="stSidebar"] [data-testid="stExpander"] summary p {{
-            font-size: 0.84rem !important;
+            font-size: 0.88rem !important;
             font-weight: 800 !important;
             color: #0F2942 !important;
         }}
 
         /* 모던 사이드바 3그룹 전용 스타일 (중개업소 · 매물 조회 · 임대 실무 기준표) */
         .sb-sub-label {{
-            font-size: 11.5px !important;
+            font-size: 12px !important;
             font-weight: 700 !important;
-            color: #475569 !important;
+            color: #334155 !important;
             letter-spacing: -0.01em !important;
             margin: 10px 0 6px 2px !important;
-            line-height: 1.3 !important;
+            line-height: 1.35 !important;
         }}
         section[data-testid="stSidebar"] .st-key-sb_grp_brokers .stLinkButton a {{
             background-color: #FFFFFF !important;
@@ -447,41 +514,55 @@ st.markdown(
             border-color: #94A3B8 !important;
         }}
 
-        /* 전역 컴팩트 타이포그래피 & 고대비 */
-        [data-testid="stMarkdownContainer"] h1 {{ font-size: 1.35rem !important; font-weight: 800 !important; letter-spacing: -0.02em; }}
-        [data-testid="stMarkdownContainer"] h2 {{ font-size: 1.15rem !important; font-weight: 800 !important; letter-spacing: -0.02em; }}
-        [data-testid="stMarkdownContainer"] h3 {{ font-size: 1.02rem !important; font-weight: 800 !important; letter-spacing: -0.015em; margin-top: 0.4rem !important; margin-bottom: 0.45rem !important; }}
-        [data-testid="stMarkdownContainer"] h4 {{ font-size: 0.92rem !important; font-weight: 700 !important; letter-spacing: -0.01em; }}
+        /* 전역 컴팩트 타이포그래피 & 고대비·고선명 */
+        [data-testid="stMarkdownContainer"] h1 {{ font-size: 1.38rem !important; font-weight: 800 !important; letter-spacing: -0.02em; line-height: 1.35 !important; }}
+        [data-testid="stMarkdownContainer"] h2 {{ font-size: 1.18rem !important; font-weight: 800 !important; letter-spacing: -0.02em; line-height: 1.38 !important; }}
+        [data-testid="stMarkdownContainer"] h3 {{ font-size: 1.04rem !important; font-weight: 800 !important; letter-spacing: -0.015em; margin-top: 0.45rem !important; margin-bottom: 0.45rem !important; line-height: 1.4 !important; }}
+        [data-testid="stMarkdownContainer"] h4 {{ font-size: 0.94rem !important; font-weight: 700 !important; letter-spacing: -0.01em; line-height: 1.42 !important; }}
         [data-testid="stMarkdownContainer"] p,
-        [data-testid="stMarkdownContainer"] li,
+        [data-testid="stMarkdownContainer"] li {{
+            color: #0F172A !important;
+            font-weight: 500 !important;
+            line-height: 1.58 !important;
+        }}
         [data-testid="stMarkdownContainer"] strong,
         [data-testid="stMarkdownContainer"] h1,
         [data-testid="stMarkdownContainer"] h2,
         [data-testid="stMarkdownContainer"] h3,
         [data-testid="stMarkdownContainer"] h4,
-        .stSubheader, label, [data-testid="stWidgetLabel"] p {{
+        .stSubheader, label {{
             color: #0F172A !important;
         }}
-        [data-testid="stWidgetLabel"] p {{
-            font-size: 0.84rem !important;
+        [data-testid="stMarkdownContainer"] table {{
+            font-weight: 500 !important;
+            color: #0F172A !important;
+        }}
+        [data-testid="stMarkdownContainer"] th {{
             font-weight: 700 !important;
-            color: #334155 !important;
+            color: #0F172A !important;
+            background-color: #F1F5F9 !important;
+        }}
+        [data-testid="stWidgetLabel"] p {{
+            font-size: 0.86rem !important;
+            font-weight: 700 !important;
+            color: #1E293B !important;
         }}
         [data-testid="stCaptionContainer"] p, .stCaption {{
-            color: #475569 !important;
+            color: #334155 !important;
             font-weight: 500 !important;
-            font-size: 0.82rem !important;
+            font-size: 0.84rem !important;
+            line-height: 1.5 !important;
         }}
         [data-testid="stMarkdownContainer"] code {{
             background: #F1F5F9 !important;
-            color: #334155 !important;
+            color: #1E293B !important;
             padding: 1px 5px !important;
             border-radius: 5px !important;
-            font-size: 0.8em !important;
+            font-size: 0.82em !important;
             font-weight: 600 !important;
         }}
 
-        /* 입력창·셀렉트박스: 깔끔한 ERP 슬레이트 테두리 */
+        /* 입력창·셀렉트박스: 깔끔한 ERP 슬레이트 테두리 · 고가독성 */
         .stSelectbox [data-baseweb="select"] > div,
         .stSelectbox [data-baseweb="select"] > div > div,
         [data-baseweb="select"] > div,
@@ -495,8 +576,9 @@ st.markdown(
             color: #0F172A !important;
             border-color: #CBD5E1 !important;
             border-radius: 8px !important;
-            font-size: max(15px, 0.9rem) !important;
-            font-weight: 600 !important;
+            font-size: max(15px, 0.92rem) !important;
+            font-weight: 500 !important;
+            line-height: 1.5 !important;
             touch-action: pinch-zoom pan-x pan-y !important;
         }}
         .stSelectbox [data-baseweb="select"] span,
@@ -509,8 +591,8 @@ st.markdown(
         }}
         .stTextInput input::placeholder,
         .stTextArea textarea::placeholder {{
-            color: #64748B !important;
-            font-weight: 400 !important;
+            color: #475569 !important;
+            font-weight: 500 !important;
         }}
 
         /* 고급 ERP 버튼 시스템 (주요 액션: #1E293B + 흰색 / 보조: 화이트 + #CBD5E1 · 40px) */
@@ -704,9 +786,9 @@ st.markdown(
 
         /* 경영·자산관리 총괄 대시보드 KPI 및 재무제표형 테이블 */
         .exec-sec-label {{
-            font-size: 0.78rem;
+            font-size: 0.82rem;
             font-weight: 800;
-            color: #475569;
+            color: #334155;
             letter-spacing: 0.01em;
             margin: 4px 0 7px 2px;
             display: flex;
@@ -734,13 +816,13 @@ st.markdown(
             min-width: 0;
         }}
         .exec-card-k {{
-            font-size: 0.77rem;
+            font-size: 0.8rem;
             font-weight: 700;
-            color: #64748B;
+            color: #334155;
             margin-bottom: 5px;
         }}
         .exec-card-v {{
-            font-size: 1.32rem;
+            font-size: 1.34rem;
             font-weight: 800;
             color: #0F172A;
             line-height: 1.2;
@@ -748,9 +830,9 @@ st.markdown(
             letter-spacing: -0.02em;
         }}
         .exec-card-sub {{
-            font-size: 0.74rem;
-            font-weight: 500;
-            color: #64748B;
+            font-size: 0.78rem;
+            font-weight: 600;
+            color: #334155;
             margin-top: 4px;
             font-variant-numeric: tabular-nums;
         }}
@@ -804,9 +886,9 @@ st.markdown(
         }}
         .exec-sub-num {{
             display: block;
-            font-size: 0.71rem;
-            color: #64748B;
-            font-weight: 500;
+            font-size: 0.75rem;
+            color: #334155;
+            font-weight: 600;
             margin-top: 1px;
         }}
         .page-sec-bar {{
@@ -820,15 +902,15 @@ st.markdown(
             border-bottom: 1px solid #E2E8F0;
         }}
         .page-sec-title {{
-            font-size: 1.06rem;
+            font-size: 1.1rem;
             font-weight: 800;
             color: #0F2942;
             letter-spacing: -0.02em;
         }}
         .page-sec-sub {{
-            font-size: 0.78rem;
-            color: #64748B;
-            font-weight: 500;
+            font-size: 0.82rem;
+            color: #334155;
+            font-weight: 600;
         }}
 
         /* 4단 가로형 호실 KPI 바 (재계약·연장 관리 요약 카드) */
@@ -880,14 +962,14 @@ st.markdown(
             min-width: 0;
         }}
         .erp-kpi4-k {{
-            font-size: 0.73rem;
+            font-size: 0.76rem;
             font-weight: 700;
-            color: #64748B;
+            color: #334155;
             margin-bottom: 3px;
             letter-spacing: -0.01em;
         }}
         .erp-kpi4-v {{
-            font-size: 0.92rem;
+            font-size: 0.95rem;
             font-weight: 800;
             color: #0F172A;
             line-height: 1.3;
@@ -895,9 +977,9 @@ st.markdown(
             word-break: keep-all;
         }}
         .erp-kpi4-sub {{
-            font-size: 0.74rem;
-            font-weight: 500;
-            color: #64748B;
+            font-size: 0.77rem;
+            font-weight: 600;
+            color: #334155;
             margin-top: 2px;
         }}
 
@@ -914,14 +996,15 @@ st.markdown(
         .erp-hist-foot {{
             margin-top: 8px;
             padding-top: 6px;
-            border-top: 1px dashed #F1F5F9;
+            border-top: 1px dashed #E2E8F0;
             display: flex;
             justify-content: space-between;
             align-items: center;
             flex-wrap: wrap;
             gap: 6px;
-            font-size: 0.72rem;
-            color: #94A3B8;
+            font-size: 0.75rem;
+            font-weight: 600;
+            color: #475569;
         }}
 
         /* ==============================================================
@@ -1140,23 +1223,23 @@ st.markdown(
             min-width: 0;
         }}
         .kpi-label {{
-            font-size: 0.78rem;
+            font-size: 0.8rem;
             font-weight: 700;
-            color: #475569;
+            color: #334155;
             margin-bottom: 3px;
         }}
         .kpi-value {{
-            font-size: 1.28rem;
+            font-size: 1.3rem;
             font-weight: 800;
             color: #0F172A;
             line-height: 1.2;
         }}
         .kpi-sub {{
-            font-size: 0.74rem;
-            font-weight: 500;
-            color: #64748B;
+            font-size: 0.77rem;
+            font-weight: 600;
+            color: #334155;
             margin-top: 3px;
-            line-height: 1.3;
+            line-height: 1.35;
         }}
 
         /* ==============================================================
@@ -1437,9 +1520,9 @@ def _is_active(page_key: str) -> bool:
 
 with st.sidebar:
     st.markdown(
-        '<div style="padding:2px 0 8px 0; border-bottom:1px solid #E2E8F0; margin-bottom:8px;">'
-        '<div style="font-size:0.68rem; font-weight:800; letter-spacing:0.14em; color:#B48A20;">HOEGI ERP</div>'
-        '<div style="font-size:1.02rem; font-weight:800; color:#0F2942; margin-top:1px;">회기동 자산관리 메뉴</div>'
+        '<div class="sb-brand-card">'
+        '<div class="sb-brand-eyebrow">HOEGI ASSET ERP</div>'
+        '<div class="sb-brand-title">회기동 자산관리 메뉴</div>'
         '</div>',
         unsafe_allow_html=True,
     )
@@ -1548,10 +1631,10 @@ with st.sidebar:
     ):
         _go_page("총괄 대시보드")
 
-    # 2-1) 전용 컬러 메뉴 버튼: ✨ 제미나이 AI 질의응답
+    # 2-1) 대형 멀티컬러 메뉴 버튼: 제미나이 AI 질의응답 (좌측 컬러 스파클 아이콘은 CSS ::before 적용)
     with st.container(key="sb_btn_gemini_qa"):
         if st.button(
-            "✨ 제미나이 AI 질의응답",
+            "제미나이 AI 질의응답",
             type="primary" if _is_active("제미나이 AI 질의응답") else "secondary",
             use_container_width=True,
             key="nav_pg_ai_qa",
