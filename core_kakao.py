@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pandas as pd
@@ -43,12 +44,14 @@ except Exception:
     ImageOps = None
     HAS_PIL = False
 
-KAKAO_VER = "8.1"
+KAKAO_VER = "8.2"
 
 GEMINI_MODEL_CANDIDATES = [
     "gemini-3.5-flash-lite",
-    "gemini-2.5-flash",
+    "gemini-3.5-flash",
+    "gemini-3-flash",
     "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
 ]
 
 UNIT_CATEGORY_OPTIONS = [
@@ -213,8 +216,8 @@ def build_multimodal_inputs(
             pdf_txt = _extract_pdf_text(raw_b)
             if pdf_txt:
                 text_blocks.append(f"[PDF 문서: {fname}]\n{pdf_txt}")
-            # 스캔 PDF이거나 표/캡처가 포함된 PDF도 Gemini가 직접 읽도록 원본 바이트 함께 전달 (12MB 이하)
-            if len(raw_b) <= 12 * 1024 * 1024:
+            # 텍스트가 거의 없는 스캔/이미지 PDF인 경우에만 원본 바이너리를 함께 전달해 응답 속도·안정성 향상
+            if len(pdf_txt.strip()) < 120 and len(raw_b) <= 12 * 1024 * 1024:
                 binary_parts.append((fname, raw_b, "application/pdf"))
         elif low.endswith(".txt"):
             txt_s = _decode_text_bytes(raw_b).strip()
@@ -453,25 +456,44 @@ def analyze_kakao_with_gemini(
         resp = None
         used_model = ""
         last_err = None
-        for model_name in GEMINI_MODEL_CANDIDATES:
-            try:
-                resp = client.models.generate_content(
-                    model=model_name,
-                    contents=contents,
-                    config=genai_types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        temperature=0.1,
-                    ),
-                )
-                used_model = model_name
+        for idx_m, model_name in enumerate(GEMINI_MODEL_CANDIDATES):
+            max_tries = 2 if idx_m == 0 else 1
+            for attempt in range(max_tries):
+                try:
+                    resp = client.models.generate_content(
+                        model=model_name,
+                        contents=contents,
+                        config=genai_types.GenerateContentConfig(
+                            response_mime_type="application/json",
+                            temperature=0.1,
+                        ),
+                    )
+                    used_model = model_name
+                    break
+                except Exception as me:
+                    last_err = me
+                    err_s = str(me)
+                    is_transient = any(
+                        tok in err_s
+                        for tok in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "overloaded", "DEADLINE_EXCEEDED")
+                    )
+                    is_not_found = ("404" in err_s or "NOT_FOUND" in err_s)
+                    if is_transient and attempt + 1 < max_tries:
+                        time.sleep(1.5)
+                        continue
+                    if is_not_found or is_transient:
+                        break
+                    raise
+            if resp is not None:
                 break
-            except Exception as me:
-                last_err = me
-                err_s = str(me)
-                if "404" in err_s or "NOT_FOUND" in err_s:
-                    continue
-                raise
         if resp is None:
+            err_msg = str(last_err or "")
+            if any(tok in err_msg for tok in ("503", "UNAVAILABLE", "429", "overloaded")):
+                return (
+                    False,
+                    {},
+                    "구글 AI 서버가 잠시 혼잡합니다(503). 5~10초 후 [AI 자동 분석 실행] 버튼을 한 번 더 눌러 주세요.",
+                )
             raise last_err or RuntimeError("사용 가능한 Gemini 모델을 찾지 못했습니다.")
         raw_txt = _strip_json_fences(getattr(resp, "text", "") or "")
         parsed = json.loads(raw_txt)
