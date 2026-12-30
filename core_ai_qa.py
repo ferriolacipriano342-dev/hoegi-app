@@ -21,7 +21,7 @@ except Exception:
     genai_types = None
     HAS_GENAI = False
 
-AI_QA_VER = "2.0"
+AI_QA_VER = "2.1"
 
 # 2026년 기준 안정적·고성능 모델 우선 순위 + 404/503/429 자동 폴백
 QA_MODEL_CANDIDATES = [
@@ -278,8 +278,15 @@ def _render_realtime_voice_widget() -> None:
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 8px;
     flex-wrap: wrap;
+  }
+  .voice-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    flex: 1 1 auto;
   }
   @keyframes micPulseCoral {
     0% {
@@ -297,19 +304,22 @@ def _render_realtime_voice_widget() -> None:
     align-items: center;
     justify-content: center;
     gap: 9px;
-    min-height: 48px;
-    padding: 0 20px;
+    min-height: 46px;
+    padding: 6px 18px;
     border-radius: 9999px;
     border: 1.5px solid rgba(212, 175, 55, 0.88);
     background: linear-gradient(135deg, #1E3A8A 0%, #0F766E 100%);
     color: #FFFFFF;
-    font-size: 14px;
+    font-size: 13.5px;
     font-weight: 800;
     letter-spacing: -0.015em;
+    line-height: 1.3;
     cursor: pointer;
     box-shadow: 0 4px 12px rgba(30, 58, 138, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.24);
     transition: transform 0.16s ease, box-shadow 0.18s ease, filter 0.16s ease, background 0.2s ease;
-    white-space: nowrap;
+    white-space: normal;
+    word-break: keep-all;
+    text-align: left;
   }
   .mic-btn:hover {
     transform: translateY(-1px) scale(1.015);
@@ -331,9 +341,34 @@ def _render_realtime_voice_widget() -> None:
     box-shadow: none;
     transform: none;
   }
+  .clear-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-height: 44px;
+    padding: 0 14px;
+    border-radius: 9999px;
+    border: 1.5px solid #CBD5E1;
+    background: #FFFFFF;
+    color: #475569;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.15s ease;
+  }
+  .clear-btn:hover {
+    background: #F1F5F9;
+    border-color: #94A3B8;
+    color: #0F172A;
+  }
+  .clear-btn:active {
+    transform: scale(0.97);
+  }
   .mic-icon-wrap {
-    width: 30px;
-    height: 30px;
+    width: 28px;
+    height: 28px;
     border-radius: 9999px;
     background: rgba(255, 255, 255, 0.18);
     display: inline-flex;
@@ -342,12 +377,12 @@ def _render_realtime_voice_widget() -> None:
     flex-shrink: 0;
   }
   .mic-icon-wrap svg {
-    width: 18px;
-    height: 18px;
+    width: 17px;
+    height: 17px;
     fill: #FFFFFF;
   }
   .status-pill {
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 700;
     padding: 4px 10px;
     border-radius: 9999px;
@@ -373,19 +408,17 @@ def _render_realtime_voice_widget() -> None:
   }
   .preview-bar {
     font-size: 12.5px;
-    line-height: 1.45;
+    line-height: 1.5;
     color: #475569;
     background: #FFFFFF;
     border: 1px solid #E2E8F0;
     border-radius: 9px;
-    padding: 7px 11px;
-    min-height: 34px;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    padding: 8px 11px;
+    min-height: 36px;
+    display: block;
+    white-space: normal;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
   }
   .preview-bar.done {
     background: #ECFDF5;
@@ -398,7 +431,6 @@ def _render_realtime_voice_widget() -> None:
     border-color: #FDE68A;
     color: #92400E;
     font-weight: 600;
-    white-space: normal;
   }
   .preview-final { color: #0F172A; font-weight: 700; }
   .preview-interim { color: #2563EB; font-style: italic; font-weight: 600; }
@@ -407,14 +439,17 @@ def _render_realtime_voice_widget() -> None:
 <body>
   <div class="voice-card">
     <div class="voice-top">
-      <button id="micToggleBtn" type="button" class="mic-btn">
-        <span class="mic-icon-wrap" id="micIconWrap">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3zm5-3a1 1 0 1 1 2 0 7 7 0 0 1-6 6.92V20h3a1 1 0 1 1 0 2H8a1 1 0 1 1 0-2h3v-2.08A7 7 0 0 1 5 11a1 1 0 1 1 2 0 5 5 0 0 0 10 0z"/>
-          </svg>
-        </span>
-        <span id="micBtnLabel">🎤 실시간 음성 입력 시작</span>
-      </button>
+      <div class="voice-actions">
+        <button id="micToggleBtn" type="button" class="mic-btn">
+          <span class="mic-icon-wrap" id="micIconWrap">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3zm5-3a1 1 0 1 1 2 0 7 7 0 0 1-6 6.92V20h3a1 1 0 1 1 0 2H8a1 1 0 1 1 0-2h3v-2.08A7 7 0 0 1 5 11a1 1 0 1 1 2 0 5 5 0 0 0 10 0z"/>
+            </svg>
+          </span>
+          <span id="micBtnLabel">🎤 실시간 음성 입력 시작</span>
+        </button>
+        <button id="clearTextBtn" type="button" class="clear-btn" title="질문 입력창 비우기">✕ 지우기</button>
+      </div>
       <span id="voiceStatusPill" class="status-pill">⚡ 0초 지연 · 브라우저 실시간 음성인식</span>
     </div>
     <div id="voicePreview" class="preview-bar">
@@ -425,6 +460,7 @@ def _render_realtime_voice_widget() -> None:
 <script>
 (function() {
   const btn = document.getElementById("micToggleBtn");
+  const clearBtn = document.getElementById("clearTextBtn");
   const btnLabel = document.getElementById("micBtnLabel");
   const iconWrap = document.getElementById("micIconWrap");
   const statusPill = document.getElementById("voiceStatusPill");
@@ -441,6 +477,13 @@ def _render_realtime_voice_widget() -> None:
   } catch (e) {
     parentWin = null;
   }
+
+  const uaStr = (
+    (parentWin && parentWin.navigator && parentWin.navigator.userAgent) ||
+    (navigator && navigator.userAgent) ||
+    ""
+  );
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(uaStr);
 
   // 부모 창(Streamlit 앱) 컨텍스트의 SpeechRecognition 우선 사용 (iframe 마이크 권한 제약 회피)
   const SpeechRec =
@@ -462,7 +505,8 @@ def _render_realtime_voice_widget() -> None:
   function syncFrameHeight() {
     try {
       if (window.frameElement) {
-        const h = Math.max(108, document.body.scrollHeight + 4);
+        const card = document.querySelector(".voice-card");
+        const h = Math.max(108, (card ? card.offsetHeight : document.body.scrollHeight) + 8);
         window.frameElement.style.height = h + "px";
       }
     } catch (e) {}
@@ -507,6 +551,74 @@ def _render_realtime_voice_widget() -> None:
     return b + " " + s;
   }
 
+  // 안드로이드/모바일 누적 접두사 중복 방지: event.results 전체를 0번부터 새로 조합
+  function rebuildFromResults(results) {
+    let fin = "";
+    let lastFinSeg = "";
+    let intr = "";
+    for (let i = 0; i < results.length; i++) {
+      const res = results[i];
+      const seg = (res && res[0] && res[0].transcript) ? String(res[0].transcript).trim() : "";
+      if (!seg) continue;
+      if (res.isFinal) {
+        if (!fin) {
+          fin = seg;
+        } else if (seg === lastFinSeg || fin === seg || fin.endsWith(" " + seg)) {
+          // 동일 구간 중복 무시
+        } else if (seg.startsWith(fin)) {
+          // 안드로이드 크롬/네이버앱이 이전 확정 문장을 접두사로 포함한 누적 결과를 보낼 때 통째로 교체
+          fin = seg;
+        } else {
+          fin = fin + " " + seg;
+        }
+        lastFinSeg = seg;
+      } else {
+        if (!intr) {
+          intr = seg;
+        } else if (seg.startsWith(intr)) {
+          intr = seg;
+        } else if (!intr.endsWith(seg)) {
+          intr = intr + " " + seg;
+        }
+      }
+    }
+    // interim이 이미 final 전체를 접두사로 포함하고 있으면 중복 제거
+    if (fin && intr) {
+      if (intr === fin) {
+        intr = "";
+      } else if (intr.startsWith(fin)) {
+        intr = intr.slice(fin.length).trim();
+      }
+    }
+    return { finalText: fin.trim(), interimText: intr.trim() };
+  }
+
+  if (clearBtn) {
+    clearBtn.addEventListener("click", function() {
+      abortedByClear = true;
+      if (recognition && isListening) {
+        try { recognition.abort(); } catch (e) {}
+        isListening = false;
+      }
+      baseText = "";
+      latestFinal = "";
+      latestInterim = "";
+      const curTa = findQuestionTextarea();
+      if (curTa) {
+        setTextareaValue(curTa, "", true);
+      }
+      btn.classList.remove("listening");
+      iconWrap.innerHTML = MIC_SVG;
+      btnLabel.textContent = "🎤 실시간 음성 입력 시작";
+      statusPill.textContent = "입력창 비움";
+      statusPill.className = "status-pill";
+      preview.className = "preview-bar";
+      preview.textContent = "질문 입력창을 비웠습니다. 마이크를 눌러 새로 말씀하시거나 직접 입력해 주세요.";
+      hadError = false;
+      syncFrameHeight();
+    });
+  }
+
   if (!SpeechRec) {
     btn.classList.add("disabled");
     btn.disabled = true;
@@ -515,6 +627,7 @@ def _render_realtime_voice_widget() -> None:
     statusPill.className = "status-pill warn";
     preview.className = "preview-bar warn";
     preview.textContent = "현재 브라우저는 실시간 음성인식(Web Speech API)을 지원하지 않습니다. Chrome, Edge 또는 Android 브라우저를 이용하거나 아래 입력창에 직접 입력해 주세요.";
+    syncFrameHeight();
     return;
   }
 
@@ -524,6 +637,7 @@ def _render_realtime_voice_widget() -> None:
   let latestFinal = "";
   let latestInterim = "";
   let hadError = false;
+  let abortedByClear = false;
 
   function setIdleUI(doneMessage) {
     isListening = false;
@@ -541,30 +655,36 @@ def _render_realtime_voice_widget() -> None:
       preview.className = "preview-bar";
       preview.textContent = "마이크 버튼을 누르고 말씀하시면 아래 [질문 입력] 창에 실시간으로 자동 입력됩니다. (기존 글 뒤에 이어 붙여집니다)";
     }
+    syncFrameHeight();
   }
 
   function setListeningUI() {
     isListening = true;
     hadError = false;
+    abortedByClear = false;
     btn.classList.add("listening");
     iconWrap.innerHTML = STOP_SVG;
     btnLabel.textContent = "🔴 듣는 중... 말하는 즉시 입력됩니다 (클릭하여 중지)";
-    statusPill.textContent = "● 실시간 인식 중";
+    statusPill.textContent = isMobile ? "● 모바일 실시간 인식 중" : "● 실시간 인식 중";
     statusPill.className = "status-pill live";
     preview.className = "preview-bar";
-    preview.innerHTML = '<span class="preview-interim">말씀해 주세요... 음성이 실시간으로 아래 입력창에 채워집니다.</span>';
+    preview.innerHTML = '<span class="preview-interim">말씀해 주세요... 음성이 실시간으로 인식됩니다.</span>';
+    syncFrameHeight();
   }
 
   function startListening() {
+    // 1) 음성인식 시작 시점에 기존 입력창 텍스트를 baseText에 1회만 저장
     const ta = findQuestionTextarea();
-    baseText = ta ? ta.value : "";
+    baseText = ta ? ta.value.trimEnd() : "";
     latestFinal = "";
     latestInterim = "";
+    abortedByClear = false;
 
     try {
       recognition = new SpeechRec();
       recognition.lang = "ko-KR";
-      recognition.continuous = true;
+      // 안드로이드/모바일 continuous 중복 버그 방지: 모바일은 continuous=false, 데스크톱은 true
+      recognition.continuous = !isMobile;
       recognition.interimResults = true;
       recognition.maxAlternatives = 1;
 
@@ -573,26 +693,11 @@ def _render_realtime_voice_widget() -> None:
       };
 
       recognition.onresult = function(event) {
-        let fin = "";
-        let intr = "";
-        for (let i = 0; i < event.results.length; i++) {
-          const seg = (event.results[i][0] && event.results[i][0].transcript) ? event.results[i][0].transcript : "";
-          if (event.results[i].isFinal) {
-            fin += (fin && seg ? " " : "") + seg.trim();
-          } else {
-            intr += seg;
-          }
-        }
-        latestFinal = fin.trim();
-        latestInterim = intr.trim();
+        const rebuilt = rebuildFromResults(event.results);
+        latestFinal = rebuilt.finalText;
+        latestInterim = rebuilt.interimText;
 
-        const liveSpoken = [latestFinal, latestInterim].filter(Boolean).join(" ");
-        const combined = joinSpeech(baseText, liveSpoken);
-        const curTa = findQuestionTextarea();
-        if (curTa) {
-          setTextareaValue(curTa, combined, false);
-        }
-
+        // 실시간 미리보기 영역 업데이트 (모바일·데스크톱 모두 0초 지연)
         preview.className = "preview-bar";
         preview.innerHTML = "";
         if (latestFinal) {
@@ -607,11 +712,28 @@ def _render_realtime_voice_widget() -> None:
           spI.textContent = latestInterim;
           preview.appendChild(spI);
         }
+        syncFrameHeight();
+
+        // 항상 baseText + 조합된 음성텍스트로 통째로 덮어쓰기(Replace)하여 중복 원천 차단
+        // 모바일에서는 확정(final) 시점 또는 종료 시점에 통째로 덮어써 중복 입력을 완전히 방지
+        const spokenNow = isMobile
+          ? latestFinal
+          : [latestFinal, latestInterim].filter(Boolean).join(" ").trim();
+        if (spokenNow) {
+          const curTa = findQuestionTextarea();
+          if (curTa) {
+            setTextareaValue(curTa, joinSpeech(baseText, spokenNow), false);
+          }
+        }
       };
 
       recognition.onerror = function(event) {
-        hadError = true;
         const code = event && event.error ? event.error : "unknown";
+        if (code === "aborted") {
+          abortedByClear = true;
+          return;
+        }
+        hadError = true;
         let msg = "음성 인식 중 오류가 발생했습니다 (" + code + ").";
         if (code === "not-allowed" || code === "service-not-allowed") {
           msg = "마이크 사용 권한이 차단되었습니다. 브라우저 주소창 왼쪽의 마이크 권한을 '허용'으로 변경해 주세요.";
@@ -619,17 +741,19 @@ def _render_realtime_voice_widget() -> None:
           msg = "음성이 감지되지 않았습니다. 마이크 가까이에서 다시 말씀해 주세요.";
         } else if (code === "audio-capture") {
           msg = "마이크 장치를 찾을 수 없습니다. 마이크 연결 상태를 확인해 주세요.";
-        } else if (code === "aborted") {
-          hadError = false;
-          return;
         }
         statusPill.textContent = "마이크 확인 필요";
         statusPill.className = "status-pill warn";
         preview.className = "preview-bar warn";
         preview.textContent = msg;
+        syncFrameHeight();
       };
 
       recognition.onend = function() {
+        if (abortedByClear) {
+          abortedByClear = false;
+          return;
+        }
         const finalSpoken = [latestFinal, latestInterim].filter(Boolean).join(" ").trim();
         if (finalSpoken) {
           const curTa = findQuestionTextarea();
@@ -674,7 +798,7 @@ def _render_realtime_voice_widget() -> None:
 </body>
 </html>
         """,
-        height=120,
+        height=132,
     )
 
 

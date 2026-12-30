@@ -27,7 +27,7 @@ if (
     getattr(sync_mod, "SYNC_VER", "") != "9.0"
     or getattr(renewals_mod, "RENEWALS_VER", "") != "9.0"
     or getattr(kakao_mod, "KAKAO_VER", "") != "9.2"
-    or getattr(ai_qa_mod, "AI_QA_VER", "") != "2.0"
+    or getattr(ai_qa_mod, "AI_QA_VER", "") != "2.1"
 ):
     db = importlib.reload(db)
     sync_mod = importlib.reload(sync_mod)
