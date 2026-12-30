@@ -44,7 +44,7 @@ except Exception:
     ImageOps = None
     HAS_PIL = False
 
-KAKAO_VER = "8.3"
+KAKAO_VER = "9.0"
 
 GEMINI_MODEL_CANDIDATES = [
     "gemini-3.5-flash-lite",
@@ -716,16 +716,18 @@ def apply_kakao_linked_updates(
 
 
 # ==============================================================================
-# 5. 카톡방 대화내용 자동 연계 모달 (@st.dialog, width="large")
+# 5. 카톡방 대화내용 자동 연계 (전용 전체화면 + 모달 공용 렌더러)
 # ==============================================================================
-@st.dialog("카톡방 대화내용 자동 연계", width="large")
-def show_kakao_sync_dialog(
+def render_kakao_upload_page(
     units: List[Dict[str, Any]],
     sel_year: int,
     sel_month: int,
     active_script_url: str,
     clear_caches_fn: Optional[Callable[[], None]] = None,
+    in_dialog: bool = False,
 ) -> None:
+    if not in_dialog:
+        st.markdown("### 카톡방 대화 업로드 (AI 자동 연계)")
     api_key = get_gemini_api_key()
 
     st.caption(
@@ -927,8 +929,9 @@ def show_kakao_sync_dialog(
     if not past_logs:
         st.caption("아직 저장된 카톡방 업로드 기록이 없습니다. 위에서 대화 내용을 분석·저장하면 여기에 최신순으로 보관됩니다.")
     else:
-        with st.container(height=210):
-            for lg in past_logs[:20]:
+        log_box = st.container(height=210) if in_dialog else st.container()
+        with log_box:
+            for lg in past_logs[:30]:
                 up_t = str(lg.get("uploaded_at") or "")
                 fnames = str(lg.get("file_names") or "-")
                 summ = str(lg.get("summary_text") or "")
@@ -942,8 +945,9 @@ def show_kakao_sync_dialog(
                     else ""
                 )
                 st.markdown(
-                    f'<div style="background:#F8FAFC; border:1px solid #E2E8F0; border-left:3px solid #1E293B; '
-                    f'border-radius:8px; padding:8px 11px; margin-bottom:6px; font-size:0.8rem; color:#0F172A;">'
+                    f'<div style="background:#FFFFFF; border:1px solid #E2E8F0; border-left:3px solid #0F2942; '
+                    f'border-radius:8px; padding:9px 12px; margin-bottom:6px; font-size:0.82rem; color:#0F172A; '
+                    f'box-shadow:0 1px 2px rgba(0,0,0,0.04);">'
                     f'<div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; margin-bottom:3px;">'
                     f'<b>{html_lib.escape(up_t)}</b>'
                     f'<span style="color:#1D4ED8; font-weight:700;">호실 {u_cnt}건 · 수리 {r_cnt}건 연계</span>'
@@ -954,6 +958,24 @@ def show_kakao_sync_dialog(
                     f'</div>',
                     unsafe_allow_html=True,
                 )
+
+
+@st.dialog("카톡방 대화내용 자동 연계", width="large")
+def show_kakao_sync_dialog(
+    units: List[Dict[str, Any]],
+    sel_year: int,
+    sel_month: int,
+    active_script_url: str,
+    clear_caches_fn: Optional[Callable[[], None]] = None,
+) -> None:
+    render_kakao_upload_page(
+        units=units,
+        sel_year=sel_year,
+        sel_month=sel_month,
+        active_script_url=active_script_url,
+        clear_caches_fn=clear_caches_fn,
+        in_dialog=True,
+    )
 
 
 # ==============================================================================
@@ -1064,12 +1086,14 @@ def _format_detail_lines_html(rec: Dict[str, Any]) -> str:
     return "".join(lines_html)
 
 
-@st.dialog("카톡방 진행 · 완료 현황 (호별 최신순)", width="large")
-def show_kakao_progress_by_room_dialog(
+def render_kakao_progress_page(
     units: List[Dict[str, Any]],
     active_script_url: str,
     clear_caches_fn: Optional[Callable[[], None]] = None,
+    in_dialog: bool = False,
 ) -> None:
+    if not in_dialog:
+        st.markdown("### 카톡방 진행 · 완료 현황 (호별 최신순)")
     groups = get_kakao_progress_room_groups(units)
     ongoing_cnt = sum(1 for g in groups if not g["is_done"])
     done_cnt = sum(1 for g in groups if g["is_done"])
@@ -1077,23 +1101,24 @@ def show_kakao_progress_by_room_dialog(
 
     st.markdown(
         f'<div style="display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:8px; margin-bottom:10px;">'
-        f'<div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:8px 10px; text-align:center;">'
+        f'<div style="background:#FFFFFF; border:1px solid #E2E8F0; border-top:3px solid #0F2942; border-radius:8px; padding:10px 12px; text-align:center;">'
         f'<div style="font-size:0.74rem; color:#64748B; font-weight:700;">전체 호실</div>'
-        f'<div style="font-size:1.15rem; color:#0F172A; font-weight:800;">{len(groups)}호</div></div>'
-        f'<div style="background:#EFF6FF; border:1px solid #BFDBFE; border-radius:8px; padding:8px 10px; text-align:center;">'
+        f'<div style="font-size:1.18rem; color:#0F172A; font-weight:800;">{len(groups)}호</div></div>'
+        f'<div style="background:#FFFFFF; border:1px solid #E2E8F0; border-top:3px solid #2563EB; border-radius:8px; padding:10px 12px; text-align:center;">'
         f'<div style="font-size:0.74rem; color:#1E40AF; font-weight:700;">진행중</div>'
-        f'<div style="font-size:1.15rem; color:#1D4ED8; font-weight:800;">{ongoing_cnt}호</div></div>'
-        f'<div style="background:#ECFDF5; border:1px solid #A7F3D0; border-radius:8px; padding:8px 10px; text-align:center;">'
+        f'<div style="font-size:1.18rem; color:#1D4ED8; font-weight:800;">{ongoing_cnt}호</div></div>'
+        f'<div style="background:#FFFFFF; border:1px solid #E2E8F0; border-top:3px solid #047857; border-radius:8px; padding:10px 12px; text-align:center;">'
         f'<div style="font-size:0.74rem; color:#065F46; font-weight:700;">완료</div>'
-        f'<div style="font-size:1.15rem; color:#047857; font-weight:800;">{done_cnt}호</div></div>'
+        f'<div style="font-size:1.18rem; color:#047857; font-weight:800;">{done_cnt}호</div></div>'
         f'</div>',
         unsafe_allow_html=True,
     )
 
     if not groups:
         st.info("아직 카톡방이나 재계약 관리에 등록된 진행·완료 내역이 없습니다.")
-        if st.button("카톡방 대화 업로드 열기", type="primary", use_container_width=True, key="kp_empty_open"):
-            st.session_state["active_dialog"] = "kakao_sync"
+        if st.button("카톡방 대화 업로드 (AI 연계) 열기", type="primary", use_container_width=True, key="kp_empty_open"):
+            st.session_state["current_page"] = "kakao_upload"
+            st.session_state["active_dialog"] = None
             st.rerun()
         return
 
@@ -1121,7 +1146,8 @@ def show_kakao_progress_by_room_dialog(
             continue
         shown.append(g)
 
-    with st.container(height=440):
+    list_container = st.container(height=440) if in_dialog else st.container()
+    with list_container:
         if not shown:
             st.info("선택한 조건에 해당하는 호실이 없습니다.")
         for g in shown:
@@ -1143,7 +1169,6 @@ def show_kakao_progress_by_room_dialog(
                 else ""
             )
 
-            # 호별 상세 진행 타임라인 (최근일 순)
             entries_html_parts: List[str] = []
             for r_idx, rec in enumerate(g["records"]):
                 rec_dt = str(rec.get("created_at") or "")[:10] or "-"
@@ -1163,7 +1188,7 @@ def show_kakao_progress_by_room_dialog(
 
             st.markdown(
                 f'<div style="background:#FFFFFF; border:1px solid #E2E8F0; border-left:3px solid {accent}; '
-                f'border-radius:10px; padding:11px 14px; margin-bottom:6px; box-shadow:0 1px 2px rgba(0,0,0,0.04);">'
+                f'border-radius:10px; padding:12px 15px; margin-bottom:6px; box-shadow:0 1px 3px rgba(0,0,0,0.05);">'
                 f'<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; '
                 f'padding-bottom:7px; margin-bottom:7px; border-bottom:1px solid #F1F5F9;">'
                 f'<div><b style="font-size:0.96rem; color:#0F172A;">{html_lib.escape(g["room_label"])}</b> '
@@ -1179,7 +1204,6 @@ def show_kakao_progress_by_room_dialog(
                 unsafe_allow_html=True,
             )
 
-            # 호실별 빠른 상태 변경 & 상세 화면 이동
             ac1, ac2, ac3 = st.columns([1.8, 0.9, 1.1])
             cur_p = g["progress_status"] if g["progress_status"] in db.RENEWAL_STATUS_OPTIONS else db.RENEWAL_STATUS_OPTIONS[0]
             with ac1:
@@ -1200,14 +1224,29 @@ def show_kakao_progress_by_room_dialog(
                     st.cache_data.clear()
                     if clear_caches_fn:
                         clear_caches_fn()
-                    st.success(f"{g['room_label']} 상태가 [{new_p}](으)로 변경되었습니다.")
+                    st.session_state["main_flash_msg"] = f"{g['room_label']} 상태가 [{new_p}](으)로 변경되었습니다."
                     st.rerun()
             with ac3:
                 if st.button("호실 상세 이동", key=f"kp_jump_{dong}_{room}", type="primary", use_container_width=True):
                     st.session_state["renewal_selected_dong"] = dong
                     st.session_state["renewal_selected_room"] = room
+                    st.session_state["current_page"] = "renewal"
                     st.session_state["sidebar_view"] = "renewal"
                     st.session_state["fullscreen_ref"] = None
                     st.session_state["active_dialog"] = None
                     st.rerun()
+
+
+@st.dialog("카톡방 진행 · 완료 현황 (호별 최신순)", width="large")
+def show_kakao_progress_by_room_dialog(
+    units: List[Dict[str, Any]],
+    active_script_url: str,
+    clear_caches_fn: Optional[Callable[[], None]] = None,
+) -> None:
+    render_kakao_progress_page(
+        units=units,
+        active_script_url=active_script_url,
+        clear_caches_fn=clear_caches_fn,
+        in_dialog=True,
+    )
 

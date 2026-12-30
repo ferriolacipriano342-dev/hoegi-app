@@ -20,7 +20,7 @@ try:
 except Exception:
     HAS_PIL = False
 
-RENEWALS_VER = "8.1"
+RENEWALS_VER = "9.0"
 
 COMPLETED_RENEWAL_STATUSES = {
     "문자합의완료",
@@ -28,8 +28,8 @@ COMPLETED_RENEWAL_STATUSES = {
     "임대차신고완료",
 }
 
-DATE_PICKER_MIN = datetime.date(2020, 1, 1)
-DATE_PICKER_MAX = datetime.date(2035, 12, 31)
+DATE_PICKER_MIN = datetime.date(2015, 1, 1)
+DATE_PICKER_MAX = datetime.date(2050, 12, 31)
 
 RENEWAL_STATUS_STYLES: Dict[str, Tuple[str, str, str]] = {
     "만기임박(협의전)": ("#fff7ed", "#c2410c", "#fed7aa"),
@@ -571,6 +571,7 @@ def show_renewal_status_dialog(
                 ):
                     st.session_state["renewal_selected_dong"] = u["dong"]
                     st.session_state["renewal_selected_room"] = u["room"]
+                    st.session_state["current_page"] = "renewal"
                     st.session_state["sidebar_view"] = "renewal"
                     st.session_state["fullscreen_ref"] = None
                     st.session_state["active_dialog"] = None
@@ -608,11 +609,264 @@ def show_renewal_status_dialog(
                 st.rerun()
     with act_r:
         if st.button("재계약·연장 관리로 이동", use_container_width=True, key="dlg_go_renewal"):
+            st.session_state["current_page"] = "renewal"
             st.session_state["sidebar_view"] = "renewal"
             st.session_state["fullscreen_ref"] = None
             st.session_state["active_dialog"] = None
             st.session_state["open_renewal_dialog"] = False
             st.rerun()
+
+
+def render_expiring_schedule_section(
+    units: List[Dict[str, Any]],
+    active_script_url: str,
+    clear_caches_fn: Optional[Callable[[], None]] = None,
+) -> None:
+    """만기·재계약 일정 캘린더 전체화면 상단용 만기임박(D-90~만기초과) 관리 패널."""
+    latest_map = db.get_latest_renewal_status_map()
+    expiring = get_expiring_units_90d(units, latest_map)
+    upcoming_cnt = sum(1 for x in expiring if int(x["expiry_days"]) >= 0)
+    overdue_cnt = sum(1 for x in expiring if int(x["expiry_days"]) < 0)
+    in_prog_cnt = sum(1 for x in expiring if x["renewal_status"] != "만기임박(협의전)")
+
+    st.markdown(
+        f'<div class="erp-kpi4" style="margin-bottom:10px;">'
+        f'<div class="erp-kpi4-cell"><div class="erp-kpi4-k">만기 관리 대상</div>'
+        f'<div class="erp-kpi4-v">{len(expiring)}호</div><div class="erp-kpi4-sub">D-90 ~ 만기초과</div></div>'
+        f'<div class="erp-kpi4-cell"><div class="erp-kpi4-k">90일 이내 예정</div>'
+        f'<div class="erp-kpi4-v" style="color:#C2410C;">{upcoming_cnt}호</div><div class="erp-kpi4-sub">사전 협의 권장</div></div>'
+        f'<div class="erp-kpi4-cell"><div class="erp-kpi4-k">만기 초과 확인필요</div>'
+        f'<div class="erp-kpi4-v" style="color:#DC2626;">{overdue_cnt}호</div><div class="erp-kpi4-sub">연장·퇴실 확인</div></div>'
+        f'<div class="erp-kpi4-cell"><div class="erp-kpi4-k">협의 진행 중</div>'
+        f'<div class="erp-kpi4-v" style="color:#1D4ED8;">{in_prog_cnt}호</div><div class="erp-kpi4-sub">완료 호실 자동 제외</div></div>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+    if not expiring:
+        st.success("현재 90일 이내 만기 예정이거나 만기 초과된 미처리 호실이 없습니다.")
+        return
+
+    with st.expander(f"만기 임박 · 초과 호실 목록 펼쳐보기 ({len(expiring)}호)", expanded=True):
+        flt_opts = [
+            f"전체 ({len(expiring)})",
+            f"90일 이내 예정 ({upcoming_cnt})",
+            f"만기 초과 ({overdue_cnt})",
+            "협의 진행중만",
+        ]
+        sel_flt = st.radio("만기 필터", flt_opts, horizontal=True, label_visibility="collapsed", key="page_exp_flt")
+        shown = []
+        for x in expiring:
+            if sel_flt.startswith("90일") and int(x["expiry_days"]) < 0:
+                continue
+            if sel_flt.startswith("만기 초과") and int(x["expiry_days"]) >= 0:
+                continue
+            if sel_flt.startswith("협의") and x["renewal_status"] == "만기임박(협의전)":
+                continue
+            shown.append(x)
+
+        changed_items: List[Tuple[Dict[str, Any], str]] = []
+        with st.container(height=360):
+            for u in shown:
+                d_val = int(u["expiry_days"])
+                dday_badge = (
+                    f'<span style="background:#FFEDD5; color:#C2410C; border:1px solid #FDBA74; padding:1px 7px; border-radius:999px; font-size:0.74rem; font-weight:700;">D-{d_val}</span>'
+                    if d_val >= 0
+                    else f'<span style="background:#FEE2E2; color:#B91C1C; border:1px solid #FCA5A5; padding:1px 7px; border-radius:999px; font-size:0.74rem; font-weight:700;">만기 +{abs(d_val)}일</span>'
+                )
+                chk_txt = str(u.get("needs_check_text") or "").strip()
+                chk_badge = ' <span class="pill pill-check">확인필요</span>' if chk_txt else ""
+                c1, c2, c3 = st.columns([1.8, 1.3, 1.0])
+                with c1:
+                    st.markdown(
+                        f'<div style="padding-top:4px; line-height:1.35;">'
+                        f'<b style="color:#0F172A;">{html_lib.escape(u["room_label"])}</b> '
+                        f'<span style="color:#334155; font-weight:600;">{html_lib.escape(u["tenant_name"])}</span>{chk_badge}<br/>'
+                        f'<span style="color:#64748B; font-size:0.78rem;">만기 {html_lib.escape(u["expiry_date"])}</span> {dday_badge}'
+                        f'</div>',
+                        unsafe_allow_html=True,
+                    )
+                with c2:
+                    cur_st = u["renewal_status"]
+                    new_st = st.selectbox(
+                        "진행상태",
+                        db.RENEWAL_STATUS_OPTIONS,
+                        index=db.RENEWAL_STATUS_OPTIONS.index(cur_st),
+                        key=f"page_exp_st_{u['dong']}_{u['room']}",
+                        label_visibility="collapsed",
+                    )
+                    if new_st != cur_st:
+                        changed_items.append((u, new_st))
+                with c3:
+                    if st.button("재계약 등록", key=f"page_exp_go_{u['dong']}_{u['room']}", use_container_width=True):
+                        st.session_state["renewal_selected_dong"] = u["dong"]
+                        st.session_state["renewal_selected_room"] = u["room"]
+                        st.session_state["current_page"] = "renewal"
+                        st.session_state["sidebar_view"] = "renewal"
+                        st.rerun()
+                st.markdown('<hr style="margin:5px 0; border:none; border-top:1px solid #F1F5F9;" />', unsafe_allow_html=True)
+
+        if st.button(
+            f"변경된 진행상태 일괄 저장 ({len(changed_items)}건)" if changed_items else "변경된 진행상태 일괄 저장",
+            type="primary",
+            use_container_width=True,
+            key="page_exp_save_all",
+        ):
+            if not changed_items:
+                st.info("변경된 상태가 없습니다.")
+            else:
+                saved_recs = [db.update_room_renewal_status(uo, sv) for uo, sv in changed_items]
+                if active_script_url:
+                    sync_mod.push_renewal_records_to_sheet(active_script_url, saved_recs)
+                st.cache_data.clear()
+                if clear_caches_fn:
+                    clear_caches_fn()
+                st.success(f"{len(saved_recs)}건 진행상태가 저장되었습니다.")
+                st.rerun()
+
+
+def render_recent_contracts_page(units: List[Dict[str, Any]], active_script_url: str = "") -> None:
+    """최근 재계약 / 신규계약 조회 전용 전체화면 (연도 필터 포함)."""
+    st.markdown("### 최근 재계약 · 신규계약 통합 조회")
+    mode = st.radio(
+        "조회 탭",
+        ["최근 재계약 · 연장 내역", "최근 신규계약 현황"],
+        horizontal=True,
+        label_visibility="collapsed",
+        key="rc_page_mode",
+    )
+
+    if mode == "최근 재계약 · 연장 내역":
+        all_rows = db.list_renewals()
+        all_rows.sort(
+            key=lambda r: (str(r.get("created_at") or ""), str(r.get("new_start_date") or ""), int(r.get("id") or 0)),
+            reverse=True,
+        )
+        years_found = sorted(
+            {str(r.get("created_at") or "")[:4] for r in all_rows if len(str(r.get("created_at") or "")) >= 4},
+            reverse=True,
+        )
+        f1, f2 = st.columns([1.0, 2.2])
+        with f1:
+            yr_flt = st.selectbox("등록 연도", ["전체"] + years_found, key="rc_rn_year_flt")
+        with f2:
+            type_flt = st.radio(
+                "유형",
+                ["전체", "정식재계약", "약식문자연장", "카톡진행기록", "신고 미완료"],
+                horizontal=True,
+                label_visibility="collapsed",
+                key="rc_rn_type_flt",
+            )
+
+        filtered = []
+        for r in all_rows:
+            if yr_flt != "전체" and not str(r.get("created_at") or "").startswith(yr_flt):
+                continue
+            ct = str(r.get("contract_type") or "")
+            if type_flt == "정식재계약" and "정식" not in ct:
+                continue
+            if type_flt == "약식문자연장" and ("약식" not in ct and "문자" not in ct):
+                continue
+            if type_flt == "카톡진행기록" and "카톡" not in ct:
+                continue
+            if type_flt == "신고 미완료" and str(r.get("report_status") or "미완료") != "미완료":
+                continue
+            filtered.append(r)
+
+        st.caption(f"조회 결과: 총 {len(filtered)}건 (전체 누적 {len(all_rows)}건)")
+        if not filtered:
+            st.info("조건에 해당하는 재계약·연장 이력이 없습니다.")
+            return
+
+        for idx, r in enumerate(filtered):
+            reg_d = str(r.get("created_at") or "")[:10] or "-"
+            dong_s = str(r.get("dong") or "").strip()
+            room_s = str(r.get("room") or "").replace("호", "").strip()
+            tname_s = str(r.get("tenant_name") or "").strip()
+            ct_raw = str(r.get("contract_type") or "정식재계약")
+            period_s = f"{r.get('new_start_date') or '-'} ~ {r.get('new_expiry_date') or '-'}"
+            fin_s = f"{db.format_man_short(r.get('deposit', 0))} / 월 {db.format_man_short(r.get('rent', 0))}"
+            prog_s = str(r.get("progress_status") or "만기임박(협의전)")
+            rep_s = str(r.get("report_status") or "미완료")
+            col_row, col_btn = st.columns([6.4, 0.9])
+            with col_row:
+                st.markdown(
+                    f'<div style="display:grid; grid-template-columns:0.85fr 1.15fr 0.85fr 1.55fr 1.15fr 1.25fr; '
+                    f'gap:6px; align-items:center; padding:8px 10px; background:#FFFFFF; '
+                    f'border:1px solid #E2E8F0; border-radius:8px; font-size:0.82rem; color:#0F172A; margin-bottom:4px;">'
+                    f'<span style="color:#475569; font-variant-numeric:tabular-nums;">{html_lib.escape(reg_d)}</span>'
+                    f'<span><b>{html_lib.escape(dong_s)} {html_lib.escape(room_s)}호</b> <span style="color:#475569;">{html_lib.escape(tname_s)}</span></span>'
+                    f'<span style="font-weight:700; color:#1E40AF;">{html_lib.escape(ct_raw)}</span>'
+                    f'<span style="font-variant-numeric:tabular-nums;">{html_lib.escape(period_s)}</span>'
+                    f'<span style="font-variant-numeric:tabular-nums;">{html_lib.escape(fin_s)}</span>'
+                    f'<span>{_status_pill_html(prog_s)} <span style="font-size:0.72rem; color:#475569;">({html_lib.escape(rep_s)})</span></span>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+            with col_btn:
+                if st.button("이동", key=f"rc_page_rr_go_{idx}_{r.get('history_id', idx)}", use_container_width=True):
+                    st.session_state["renewal_selected_dong"] = dong_s
+                    st.session_state["renewal_selected_room"] = room_s
+                    st.session_state["current_page"] = "renewal"
+                    st.session_state["sidebar_view"] = "renewal"
+                    st.rerun()
+    else:
+        renewal_map = db.get_latest_renewal_status_map()
+        occupied = [u for u in units if not u.get("is_vacant")]
+        enriched_rows = []
+        for u in occupied:
+            rk = (str(u.get("dong") or "").strip(), str(u.get("room") or "").replace("호", "").strip())
+            enriched_rows.append(
+                {**u, "is_pure_new": rk not in renewal_map, "start_dt_obj": db.parse_date_safe(u.get("start_date", ""))}
+            )
+        enriched_rows.sort(
+            key=lambda x: (
+                0 if x["start_dt_obj"] is not None else 1,
+                -(x["start_dt_obj"].toordinal()) if x["start_dt_obj"] is not None else 0,
+                x["dong"],
+                _room_sort_key(x),
+            )
+        )
+        flt_mode = st.radio(
+            "신규계약 필터",
+            ["전체 최신 계약순", "순수 신규계약만"],
+            horizontal=True,
+            label_visibility="collapsed",
+            key="rc_page_new_flt",
+        )
+        shown = [x for x in enriched_rows if (flt_mode == "전체 최신 계약순" or x["is_pure_new"])]
+        st.caption(f"조회 결과: {len(shown)}호실")
+        for u in shown:
+            st_date_s = str(u.get("start_date") or "").strip() or "미입력"
+            exp_date_s = str(u.get("expiry_date") or "").strip() or "미입력"
+            kind_tag = (
+                '<span style="background:#EFF6FF; color:#1D4ED8; padding:1px 6px; border-radius:999px; font-size:0.7rem; font-weight:700; margin-left:4px; white-space:nowrap;">신규</span>'
+                if u["is_pure_new"]
+                else '<span style="background:#F1F5F9; color:#475569; padding:1px 6px; border-radius:999px; font-size:0.7rem; font-weight:700; margin-left:4px; white-space:nowrap;">연장</span>'
+            )
+            fin_s = f"{db.format_man_short(u['deposit'])} / 월 {db.format_man_short(u['rent'])} / 관 {db.format_man_short(u['maintenance_fee'])}"
+            rep_s = str(u.get("report_status") or "미완료")
+            col_row, col_btn = st.columns([6.0, 0.9])
+            with col_row:
+                st.markdown(
+                    f'<div style="display:grid; grid-template-columns:1.1fr 1.15fr 0.95fr 1.6fr 0.9fr; '
+                    f'gap:6px; align-items:center; padding:8px 10px; background:#FFFFFF; '
+                    f'border:1px solid #E2E8F0; border-radius:8px; font-size:0.82rem; color:#0F172A; margin-bottom:4px;">'
+                    f'<span style="font-weight:700; font-variant-numeric:tabular-nums;">{html_lib.escape(st_date_s)}{kind_tag}</span>'
+                    f'<span><b>{html_lib.escape(u["room_label"])}</b> <span style="color:#475569;">{html_lib.escape(u["tenant_name"])}</span></span>'
+                    f'<span style="color:#475569; font-variant-numeric:tabular-nums;">{html_lib.escape(exp_date_s)}</span>'
+                    f'<span style="font-variant-numeric:tabular-nums;">{html_lib.escape(fin_s)}</span>'
+                    f'<span style="font-weight:700; color:#334155;">신고 {html_lib.escape(rep_s)}</span>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+            with col_btn:
+                if st.button("이동", key=f"rc_page_new_go_{u['dong']}_{u['room']}", use_container_width=True):
+                    st.session_state["renewal_selected_dong"] = u["dong"]
+                    st.session_state["renewal_selected_room"] = u["room"]
+                    st.session_state["current_page"] = "renewal"
+                    st.session_state["sidebar_view"] = "renewal"
+                    st.rerun()
 
 
 # ==============================================================================
