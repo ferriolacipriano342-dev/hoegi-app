@@ -1,0 +1,913 @@
+import datetime
+import html as html_lib
+import io
+import json
+import os
+import re
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import pandas as pd
+import streamlit as st
+
+import core_db as db
+import core_sync as sync_mod
+
+try:
+    from google import genai
+    from google.genai import types as genai_types
+    HAS_GENAI = True
+except Exception:
+    genai = None
+    genai_types = None
+    HAS_GENAI = False
+
+try:
+    from pypdf import PdfReader
+    HAS_PYPDF = True
+except Exception:
+    PdfReader = None
+    HAS_PYPDF = False
+
+try:
+    import docx as python_docx
+    HAS_DOCX = True
+except Exception:
+    python_docx = None
+    HAS_DOCX = False
+
+try:
+    from PIL import Image, ImageOps
+    HAS_PIL = True
+except Exception:
+    Image = None
+    ImageOps = None
+    HAS_PIL = False
+
+KAKAO_VER = "8.0"
+
+UNIT_CATEGORY_OPTIONS = [
+    "재계약협의",
+    "재계약확정",
+    "퇴실예정",
+    "조기퇴실",
+    "공실",
+    "중개의뢰",
+]
+
+SETTLEMENT_OPTIONS = [
+    "영수증대기",
+    "정산예정",
+    "정산완료",
+]
+
+UNIT_EDITOR_COLUMNS = [
+    "반영",
+    "동",
+    "호수",
+    "임차인명",
+    "구분",
+    "진행상태",
+    "퇴실_또는_만기일",
+    "보증금_조건메모",
+    "확인필요사항",
+    "의뢰부동산",
+    "요약내용",
+]
+
+REPAIR_EDITOR_COLUMNS = [
+    "반영",
+    "대상",
+    "발생일",
+    "수리항목",
+    "상세내용",
+    "비용",
+    "정산상태",
+    "비고",
+]
+
+
+# ==============================================================================
+# 1. Gemini API 키 안전 조회
+# ==============================================================================
+def get_gemini_api_key() -> str:
+    try:
+        val = st.secrets.get("GEMINI_API_KEY", "")
+        if val and str(val).strip():
+            return str(val).strip()
+    except Exception:
+        pass
+    env_val = os.environ.get("GEMINI_API_KEY", "").strip()
+    if env_val:
+        return env_val
+    sess_val = str(st.session_state.get("temp_gemini_api_key") or "").strip()
+    if sess_val:
+        return sess_val
+    saved = db.get_setting("gemini_api_key", "").strip()
+    if saved:
+        return saved
+    return ""
+
+
+# ==============================================================================
+# 2. 다중 포맷 입력 파싱 (이미지 · PDF · TXT · DOCX · 직접 붙여넣기)
+# ==============================================================================
+def _prepare_image_bytes(raw_bytes: bytes, max_side: int = 1600) -> bytes:
+    if not HAS_PIL:
+        return raw_bytes
+    try:
+        img = Image.open(io.BytesIO(raw_bytes))
+        img = ImageOps.exif_transpose(img)
+        if img.mode in ("RGBA", "LA", "P"):
+            bg = Image.new("RGB", img.size, (255, 255, 255))
+            if img.mode == "P":
+                img = img.convert("RGBA")
+            bg.paste(img, mask=img.split()[-1] if "A" in img.getbands() else None)
+            img = bg
+        elif img.mode != "RGB":
+            img = img.convert("RGB")
+        if max(img.width, img.height) > max_side:
+            img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=85, optimize=True)
+        return buf.getvalue()
+    except Exception:
+        return raw_bytes
+
+
+def _decode_text_bytes(raw_bytes: bytes) -> str:
+    for enc in ("utf-8-sig", "utf-8", "cp949", "euc-kr"):
+        try:
+            return raw_bytes.decode(enc)
+        except Exception:
+            continue
+    return raw_bytes.decode("utf-8", errors="replace")
+
+
+def _extract_pdf_text(raw_bytes: bytes) -> str:
+    if not HAS_PYPDF:
+        return ""
+    try:
+        reader = PdfReader(io.BytesIO(raw_bytes))
+        chunks = []
+        for idx, page in enumerate(reader.pages):
+            txt = (page.extract_text() or "").strip()
+            if txt:
+                chunks.append(f"[PDF p.{idx + 1}]\n{txt}")
+        return "\n\n".join(chunks)
+    except Exception:
+        return ""
+
+
+def _extract_docx_text(raw_bytes: bytes) -> str:
+    if not HAS_DOCX:
+        return ""
+    try:
+        doc = python_docx.Document(io.BytesIO(raw_bytes))
+        lines: List[str] = []
+        for p in doc.paragraphs:
+            t = (p.text or "").strip()
+            if t:
+                lines.append(t)
+        for tbl in doc.tables:
+            for row in tbl.rows:
+                cells = [c.text.strip().replace("\n", " ") for c in row.cells]
+                if any(cells):
+                    lines.append(" | ".join(cells))
+        return "\n".join(lines)
+    except Exception:
+        return ""
+
+
+def build_multimodal_inputs(
+    uploaded_files: List[Any],
+    pasted_text: str,
+) -> Tuple[List[str], List[Tuple[str, bytes, str]], List[str]]:
+    """업로드 파일과 텍스트를 (텍스트 조각 목록, 바이너리 파트 목록(name, bytes, mime), 파일명 목록)으로 정리합니다."""
+    text_blocks: List[str] = []
+    binary_parts: List[Tuple[str, bytes, str]] = []
+    file_names: List[str] = []
+
+    if pasted_text and pasted_text.strip():
+        text_blocks.append("[직접 붙여넣은 카톡 대화 내용]\n" + pasted_text.strip())
+
+    for uf in uploaded_files or []:
+        if uf is None:
+            continue
+        fname = str(getattr(uf, "name", "file") or "file").strip()
+        raw_b = uf.getvalue()
+        if not raw_b:
+            continue
+        file_names.append(fname)
+        low = fname.lower()
+
+        if low.endswith((".png", ".jpg", ".jpeg", ".webp")):
+            img_b = _prepare_image_bytes(raw_b)
+            binary_parts.append((fname, img_b, "image/jpeg"))
+        elif low.endswith(".pdf"):
+            pdf_txt = _extract_pdf_text(raw_b)
+            if pdf_txt:
+                text_blocks.append(f"[PDF 문서: {fname}]\n{pdf_txt}")
+            # 스캔 PDF이거나 표/캡처가 포함된 PDF도 Gemini가 직접 읽도록 원본 바이트 함께 전달 (12MB 이하)
+            if len(raw_b) <= 12 * 1024 * 1024:
+                binary_parts.append((fname, raw_b, "application/pdf"))
+        elif low.endswith(".txt"):
+            txt_s = _decode_text_bytes(raw_b).strip()
+            if txt_s:
+                text_blocks.append(f"[카톡 대화 텍스트 파일: {fname}]\n{txt_s}")
+        elif low.endswith(".docx"):
+            docx_s = _extract_docx_text(raw_b).strip()
+            if docx_s:
+                text_blocks.append(f"[워드 문서: {fname}]\n{docx_s}")
+        else:
+            txt_s = _decode_text_bytes(raw_b).strip()
+            if txt_s:
+                text_blocks.append(f"[첨부 텍스트: {fname}]\n{txt_s}")
+
+    return text_blocks, binary_parts, file_names
+
+
+# ==============================================================================
+# 3. Gemini 2.5 Flash 구조화 JSON 추출
+# ==============================================================================
+def _strip_json_fences(raw_text: str) -> str:
+    txt = str(raw_text or "").strip()
+    if txt.startswith("```"):
+        txt = re.sub(r"^```[a-zA-Z]*\s*", "", txt)
+        txt = re.sub(r"\s*```$", "", txt)
+    return txt.strip()
+
+
+def _normalize_dong(raw_dong: Any) -> str:
+    s = str(raw_dong or "").strip().upper()
+    if "A" in s:
+        return "A동"
+    if "B" in s:
+        return "B동"
+    return str(raw_dong or "").strip() or "A동"
+
+
+def _normalize_room(raw_room: Any) -> str:
+    return str(raw_room or "").replace("호", "").strip()
+
+
+def _map_progress_status(구분: str, raw_status: str) -> str:
+    s = str(raw_status or "").strip()
+    if s in db.RENEWAL_STATUS_OPTIONS:
+        return s
+    if "신고완료" in s or "신고 완료" in s:
+        return "임대차신고완료"
+    if "계약서" in s or "확정" in 구분 or "재계약확정" in 구분:
+        return "계약서작성완료"
+    if "문자합의" in s or "합의완료" in s:
+        return "문자합의완료"
+    if "협의" in s or "협의" in 구분 or "퇴실" in 구분 or "중개" in 구분 or "공실" in 구분:
+        return "연장협의중"
+    return "만기임박(협의전)"
+
+
+def normalize_ai_result(raw_obj: Dict[str, Any], units: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """AI JSON 응답을 UI data_editor 규격에 맞게 안전하게 정규화합니다."""
+    today_iso = datetime.date.today().isoformat()
+    unit_lookup = {
+        (str(u["dong"]).strip(), str(u["room"]).replace("호", "").strip()): u
+        for u in units
+    }
+
+    unit_rows: List[Dict[str, Any]] = []
+    for item in raw_obj.get("unit_updates") or []:
+        if not isinstance(item, dict):
+            continue
+        dong = _normalize_dong(item.get("동") or item.get("dong"))
+        room = _normalize_room(item.get("호수") or item.get("room"))
+        if not room:
+            continue
+        matched = unit_lookup.get((dong, room))
+        tname = str(item.get("임차인명") or item.get("tenant_name") or "").strip()
+        if not tname and matched:
+            tname = str(matched.get("tenant_name") or "")
+
+        cat = str(item.get("구분") or "재계약협의").strip()
+        if cat not in UNIT_CATEGORY_OPTIONS:
+            if "확정" in cat:
+                cat = "재계약확정"
+            elif "조기" in cat:
+                cat = "조기퇴실"
+            elif "퇴실" in cat:
+                cat = "퇴실예정"
+            elif "공실" in cat:
+                cat = "공실"
+            elif "중개" in cat or "의뢰" in cat:
+                cat = "중개의뢰"
+            else:
+                cat = "재계약협의"
+
+        prog = str(item.get("진행상태") or "").strip()
+        if not prog:
+            prog = _map_progress_status(cat, "")
+
+        unit_rows.append(
+            {
+                "반영": True,
+                "동": dong,
+                "호수": room,
+                "임차인명": tname,
+                "구분": cat,
+                "진행상태": prog,
+                "퇴실_또는_만기일": str(item.get("퇴실_또는_만기일") or "").strip(),
+                "보증금_조건메모": str(item.get("보증금_조건메모") or "").strip(),
+                "확인필요사항": str(item.get("확인필요사항") or "").strip(),
+                "의뢰부동산": str(item.get("의뢰부동산") or "").strip(),
+                "요약내용": str(item.get("요약내용") or "").strip(),
+            }
+        )
+
+    repair_rows: List[Dict[str, Any]] = []
+    for item in raw_obj.get("repair_updates") or []:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("수리항목") or item.get("title") or "").strip()
+        if not title:
+            continue
+        s_stat = str(item.get("정산상태") or "영수증대기").strip()
+        if s_stat not in SETTLEMENT_OPTIONS:
+            if "완료" in s_stat:
+                s_stat = "정산완료"
+            elif "예정" in s_stat:
+                s_stat = "정산예정"
+            else:
+                s_stat = "영수증대기"
+        rdate = str(item.get("발생일") or "").strip() or today_iso
+        repair_rows.append(
+            {
+                "반영": True,
+                "대상": str(item.get("대상") or "전체 공용부").strip(),
+                "발생일": rdate,
+                "수리항목": title,
+                "상세내용": str(item.get("상세내용") or "").strip(),
+                "비용": db.parse_int_safe(item.get("비용", 0)),
+                "정산상태": s_stat,
+                "비고": str(item.get("비고") or "").strip(),
+            }
+        )
+
+    raw_notes = raw_obj.get("general_notes") or []
+    if isinstance(raw_notes, list):
+        notes_text = "\n".join(f"- {str(n).strip()}" for n in raw_notes if str(n).strip())
+    else:
+        notes_text = str(raw_notes or "").strip()
+
+    overall_summary = str(raw_obj.get("overall_summary") or "").strip()
+    if not overall_summary:
+        overall_summary = f"호실 진행 {len(unit_rows)}건 · 수리/정산 {len(repair_rows)}건 추출"
+
+    return {
+        "unit_updates": unit_rows,
+        "repair_updates": repair_rows,
+        "general_notes": notes_text,
+        "overall_summary": overall_summary,
+    }
+
+
+def analyze_kakao_with_gemini(
+    api_key: str,
+    uploaded_files: List[Any],
+    pasted_text: str,
+    units: List[Dict[str, Any]],
+) -> Tuple[bool, Dict[str, Any], str]:
+    if not HAS_GENAI:
+        return False, {}, "`google-genai` 패키지가 설치되어 있지 않습니다. `requirements.txt`를 확인해 주세요."
+    if not api_key:
+        return False, {}, "GEMINI_API_KEY가 설정되어 있지 않습니다."
+
+    text_blocks, binary_parts, file_names = build_multimodal_inputs(uploaded_files, pasted_text)
+    if not text_blocks and not binary_parts:
+        return False, {}, "분석할 파일 또는 붙여넣은 대화 내용이 없습니다."
+
+    roster_lines = [
+        f"{u['dong']} {u['room']}호: {u['tenant_name']} (보증금 {db.format_man_short(u['deposit'])}/월 {db.format_man_short(u['rent'])}/만기 {u['expiry_date'] or '미입력'})"
+        for u in units
+    ]
+    today_iso = datetime.date.today().isoformat()
+
+    prompt = f"""당신은 서울 동대문구 회기동 다가구주택(A동·B동 39가구) 임대관리 전문 어시스턴트입니다.
+오늘 날짜는 {today_iso}입니다.
+아래 [현재 39가구 현황]을 참고하여, 첨부된 카카오톡 단톡방 캡처 이미지·PDF·문서·대화 텍스트에서 임대관리 업무에 반영해야 할 내용을 빠짐없이 구조화된 JSON으로 추출해 주세요.
+
+[현재 39가구 현황]
+{chr(10).join(roster_lines)}
+
+반드시 아래 JSON 스키마만 정확히 반환하세요 (추가 설명 텍스트 금지):
+{{
+  "overall_summary": "이번 단톡방 대화 전체 핵심 요약 1~2문장",
+  "unit_updates": [
+    {{
+      "동": "A동 또는 B동",
+      "호수": "숫자만 예: 203, 406",
+      "임차인명": "대화 또는 현황표 기준 임차인명 (공실이면 공실)",
+      "구분": "재계약협의 | 재계약확정 | 퇴실예정 | 조기퇴실 | 공실 | 중개의뢰 중 택1",
+      "진행상태": "만기임박(협의전) | 연장협의중 | 문자합의완료 | 계약서작성완료 | 임대차신고완료 중 가장 가까운 값 또는 구체적 진행상태",
+      "퇴실_또는_만기일": "YYYY-MM-DD 형식 (언급 없으면 빈 문자열)",
+      "보증금_조건메모": "보증금·월세·관리비 조정 조건이나 특이사항",
+      "확인필요사항": "임대인이 추가 확인해야 할 사항 (없으면 빈 문자열)",
+      "의뢰부동산": "언급된 중개업소명 예: 소망, 경희대, 루비, 브라운홈즈 (없으면 빈 문자열)",
+      "요약내용": "해당 호실 핵심 진행 내용 1~2문장"
+    }}
+  ],
+  "repair_updates": [
+    {{
+      "대상": "예: A동 203호, A동 공용부, B동 공용부, 전체",
+      "발생일": "YYYY-MM-DD 형식 (언급 없으면 {today_iso})",
+      "수리항목": "짧은 수리 제목 예: 주차장 센서등 교체, 보일러 수리",
+      "상세내용": "구체적 고장/조치 내용 및 업체 정보",
+      "비용": 0,
+      "정산상태": "영수증대기 | 정산예정 | 정산완료 중 택1",
+      "비고": "추가 메모"
+    }}
+  ],
+  "general_notes": [
+    "부동산 연락처, 보증금 조정 가이드라인, 매매 등록 확인 등 단톡방 공통 지침 항목별 문자열"
+  ]
+}}
+
+규칙:
+1. 비용은 반드시 정수(원 단위 숫자, 미확인 시 0)로 출력하세요. (예: 15만원 -> 150000)
+2. 호실이 언급되었으나 동이 생략된 경우 [현재 39가구 현황]의 임차인명으로 동을 추론하세요.
+3. 추측으로 없는 내용을 지어내지 말고, 대화/문서에 실제로 등장한 사실만 추출하세요.
+"""
+
+    contents: List[Any] = [prompt]
+    if text_blocks:
+        contents.append("\n\n".join(text_blocks))
+    for fname, raw_b, mime in binary_parts:
+        contents.append(f"[첨부파일: {fname}]")
+        contents.append(genai_types.Part.from_bytes(data=raw_b, mime_type=mime))
+
+    try:
+        client = genai.Client(api_key=api_key)
+        resp = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=contents,
+            config=genai_types.GenerateContentConfig(
+                response_mime_type="application/json",
+                temperature=0.1,
+            ),
+        )
+        raw_txt = _strip_json_fences(getattr(resp, "text", "") or "")
+        parsed = json.loads(raw_txt)
+        if not isinstance(parsed, dict):
+            return False, {}, "AI 응답이 올바른 JSON 객체 형식이 아닙니다."
+        normalized = normalize_ai_result(parsed, units)
+        normalized["file_names"] = file_names
+        normalized["raw_excerpt"] = ("\n\n".join(text_blocks))[:2800]
+        return True, normalized, "AI 분석이 완료되었습니다."
+    except Exception as e:
+        return False, {}, f"Gemini AI 분석 중 오류가 발생했습니다: {e}"
+
+
+# ==============================================================================
+# 4. 검토된 데이터 원클릭 일괄 연계 & 4개 시트 동시 동기화
+# ==============================================================================
+def _parse_repair_target(target_str: str) -> Tuple[str, str]:
+    t = str(target_str or "").strip()
+    if not t or "전체" in t:
+        return "공통", "공용부"
+    if "공용" in t or "공통" in t or "주차장" in t or "계단" in t or "옥상" in t or "현관" in t:
+        dong = "A동" if "A" in t.upper() else ("B동" if "B" in t.upper() else "공통")
+        return dong, "공용부"
+    d, r = db.parse_room_label(t)
+    if not r or r == "0":
+        return d or "공통", "공용부"
+    return d, r
+
+
+def apply_kakao_linked_updates(
+    unit_df: pd.DataFrame,
+    repair_df: pd.DataFrame,
+    general_notes: str,
+    overall_summary: str,
+    file_names: List[str],
+    raw_excerpt: str,
+    units: List[Dict[str, Any]],
+    update_main_sheet: bool,
+    sel_year: int,
+    sel_month: int,
+    active_script_url: str,
+) -> Tuple[bool, str]:
+    today_iso = datetime.date.today().isoformat()
+    unit_lookup = {
+        (str(u["dong"]).strip(), str(u["room"]).replace("호", "").strip()): u
+        for u in units
+    }
+
+    saved_renewals: List[Dict[str, Any]] = []
+    main_updated_cnt = 0
+    saved_repairs: List[Dict[str, Any]] = []
+
+    # 1) 호실별 연계 -> 재계약이력(유형: 카톡진행기록) + (옵션) 메인 39가구 최신화
+    if unit_df is not None and not unit_df.empty:
+        for row in unit_df.to_dict(orient="records"):
+            if not bool(row.get("반영", True)):
+                continue
+            dong = _normalize_dong(row.get("동"))
+            room = _normalize_room(row.get("호수"))
+            if not room:
+                continue
+
+            matched = unit_lookup.get((dong, room))
+            tname = str(row.get("임차인명") or "").strip() or (matched["tenant_name"] if matched else "")
+            cat = str(row.get("구분") or "재계약협의").strip()
+            raw_prog = str(row.get("진행상태") or "").strip()
+            mapped_prog = _map_progress_status(cat, raw_prog)
+            dt_val = str(row.get("퇴실_또는_만기일") or "").strip()
+            cond_memo = str(row.get("보증금_조건메모") or "").strip()
+            check_req = str(row.get("확인필요사항") or "").strip()
+            broker_str = str(row.get("의뢰부동산") or "").strip()
+            summary_str = str(row.get("요약내용") or "").strip()
+
+            # 재계약이력 '약식문자내용'에 구조화 텍스트 보관 (기존 17컬럼 구조 100% 호환)
+            memo_lines = [f"[구분] {cat}" + (f" ({raw_prog})" if raw_prog and raw_prog != mapped_prog else "")]
+            if dt_val:
+                memo_lines.append(f"[퇴실/만기일] {dt_val}")
+            if cond_memo:
+                memo_lines.append(f"[보증금·조건] {cond_memo}")
+            if broker_str:
+                memo_lines.append(f"[의뢰부동산] {broker_str}")
+            if check_req:
+                memo_lines.append(f"[확인필요] {check_req}")
+            if summary_str:
+                memo_lines.append(f"[요약] {summary_str}")
+
+            prev_exp = matched.get("expiry_date", "") if matched else ""
+            new_start = matched.get("start_date", "") if matched else ""
+            new_exp = dt_val if (cat == "재계약확정" and db.parse_date_safe(dt_val)) else prev_exp
+
+            rec = db.upsert_renewal(
+                {
+                    "dong": dong,
+                    "room": room,
+                    "tenant_name": tname,
+                    "contract_type": "카톡진행기록",
+                    "prev_expiry_date": prev_exp,
+                    "new_start_date": new_start,
+                    "new_expiry_date": new_exp,
+                    "deposit": matched["deposit"] if matched else 0,
+                    "rent": matched["rent"] if matched else 0,
+                    "maintenance_fee": matched["maintenance_fee"] if matched else 0,
+                    "progress_status": mapped_prog,
+                    "sms_content": "\n".join(memo_lines),
+                    "attachment_names": "; ".join(file_names),
+                    "attachment_data": "",
+                    "report_status": matched["report_status"] if matched else "미완료",
+                    "check_required": check_req,
+                }
+            )
+            saved_renewals.append(rec)
+
+            # 메인 39가구 상태·비고 반영 (옵션 체크 시)
+            if update_main_sheet and matched:
+                upd_c = dict(matched)
+                if cat == "공실":
+                    upd_c["occupancy_status"] = "공실"
+                    if not tname or "공실" in tname:
+                        upd_c["tenant_name"] = "공실"
+                if cat == "재계약확정" and db.parse_date_safe(dt_val):
+                    upd_c["expiry_date"] = db.parse_date_safe(dt_val).isoformat()
+
+                note_tag_parts = [f"[카톡 {today_iso[5:]} · {cat}]"]
+                if dt_val:
+                    note_tag_parts.append(dt_val)
+                if broker_str:
+                    note_tag_parts.append(f"의뢰:{broker_str}")
+                if check_req:
+                    note_tag_parts.append(f"확인필요:{check_req}")
+                elif summary_str:
+                    note_tag_parts.append(summary_str[:60])
+                new_note_line = " ".join(note_tag_parts)
+                old_note = str(matched.get("note") or "").strip()
+                if new_note_line not in old_note:
+                    upd_c["note"] = f"{new_note_line} | {old_note}" if old_note else new_note_line
+
+                db.upsert_contract(upd_c, contract_id=int(matched["id"]))
+                main_updated_cnt += 1
+
+    # 2) 수리·유지보수 및 정산 내역 연계 -> SQLite repairs + 구글 시트 '수리내역'
+    if repair_df is not None and not repair_df.empty:
+        for row in repair_df.to_dict(orient="records"):
+            if not bool(row.get("반영", True)):
+                continue
+            title = str(row.get("수리항목") or "").strip()
+            if not title:
+                continue
+            target_str = str(row.get("대상") or "전체 공용부").strip()
+            dong, room = _parse_repair_target(target_str)
+            rdate = str(row.get("발생일") or "").strip() or today_iso
+            desc = str(row.get("상세내용") or "").strip()
+            cost = db.parse_int_safe(row.get("비용", 0))
+            s_stat = str(row.get("정산상태") or "영수증대기").strip()
+            note = str(row.get("비고") or "").strip()
+            lid = f"RP-{datetime.datetime.now().strftime('%Y%m%d%H%M%S%f')[:17]}"
+            rid = db.add_repair(
+                dong=dong,
+                room=room,
+                repair_date=rdate,
+                category="보수공사/수리",
+                title=title,
+                description=desc,
+                cost=cost,
+                also_add_schedule=False,
+                settlement_status=s_stat,
+                note=note,
+                ledger_id=lid,
+            )
+            saved_repairs.append(
+                {
+                    "id": rid,
+                    "ledger_id": lid,
+                    "dong": dong,
+                    "room": room,
+                    "repair_date": rdate,
+                    "title": title,
+                    "description": desc,
+                    "cost": cost,
+                    "settlement_status": s_stat,
+                    "note": note,
+                    "created_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                }
+            )
+
+    # 3) 카톡대화기록 원본 이력 보관
+    log_summary = (overall_summary or "").strip() or f"호실 {len(saved_renewals)}건 · 수리 {len(saved_repairs)}건 연계"
+    log_rec = db.upsert_kakao_log(
+        {
+            "file_names": "; ".join(file_names) if file_names else "직접 붙여넣기/수동입력",
+            "summary_text": log_summary,
+            "unit_count": len(saved_renewals),
+            "repair_count": len(saved_repairs),
+            "general_notes": str(general_notes or "").strip(),
+            "raw_excerpt": str(raw_excerpt or "").strip(),
+        }
+    )
+
+    # 4) 구글 시트 자동 동기화
+    sync_notes: List[str] = []
+    if active_script_url:
+        if update_main_sheet and main_updated_cnt > 0:
+            ok_all, msg_all = sync_mod.push_to_google_sheet(active_script_url, sel_year, sel_month)
+            sync_notes.append("구글 시트 전체 동기화 완료" if ok_all else f"전체 시트 주의: {msg_all}")
+        else:
+            if saved_renewals:
+                ok_rn, msg_rn = sync_mod.push_renewal_records_to_sheet(active_script_url, saved_renewals)
+                sync_notes.append("재계약이력 반영" if ok_rn else f"재계약이력 주의: {msg_rn}")
+            if saved_repairs:
+                ok_rp, msg_rp = sync_mod.push_repair_ledger_to_sheet(active_script_url, saved_repairs)
+                sync_notes.append("수리내역 반영" if ok_rp else f"수리내역 주의: {msg_rp}")
+            ok_kl, msg_kl = sync_mod.push_kakao_log_to_sheet(active_script_url, log_rec)
+            sync_notes.append("카톡대화기록 보관" if ok_kl else f"카톡기록 주의: {msg_kl}")
+
+    msg = (
+        f"카톡방 대화 일괄 연계 완료! "
+        f"(호실 진행 {len(saved_renewals)}건 · 메인반영 {main_updated_cnt}건 · 수리/정산 {len(saved_repairs)}건)"
+        + (f" — {' / '.join(sync_notes)}" if sync_notes else "")
+    )
+    return True, msg
+
+
+# ==============================================================================
+# 5. 카톡방 대화내용 자동 연계 모달 (@st.dialog, width="large")
+# ==============================================================================
+@st.dialog("카톡방 대화내용 자동 연계", width="large")
+def show_kakao_sync_dialog(
+    units: List[Dict[str, Any]],
+    sel_year: int,
+    sel_month: int,
+    active_script_url: str,
+    clear_caches_fn: Optional[Callable[[], None]] = None,
+) -> None:
+    api_key = get_gemini_api_key()
+
+    st.caption(
+        "카톡 단톡방 캡처 이미지(PNG·JPG), 요약 문서(PDF·DOCX), 대화 내보내기(TXT) 또는 텍스트 붙여넣기를 "
+        "Gemini 2.5 Flash AI가 자동 분석해 호실별 진행현황·수리내역·공통메모로 구조화합니다."
+    )
+
+    if not api_key:
+        st.info(
+            "GEMINI_API_KEY가 아직 Streamlit Secrets 또는 환경변수에 등록되지 않았습니다. "
+            "아래에 임시 키를 입력해 AI 분석을 실행하거나, [수동 입력 표 열기]로 직접 입력·저장할 수 있습니다."
+        )
+        with st.expander("Gemini API 키 임시 입력 / 저장 (선택)", expanded=False):
+            in_key = st.text_input(
+                "GEMINI_API_KEY",
+                type="password",
+                placeholder="AIza...",
+                key="kk_inline_api_key",
+            )
+            kc1, kc2 = st.columns(2)
+            with kc1:
+                if st.button("이번 세션에 적용", use_container_width=True, key="kk_apply_sess_key"):
+                    if in_key.strip():
+                        st.session_state["temp_gemini_api_key"] = in_key.strip()
+                        st.rerun()
+            with kc2:
+                if st.button("앱 설정에 저장", use_container_width=True, key="kk_save_db_key"):
+                    if in_key.strip():
+                        db.set_setting("gemini_api_key", in_key.strip())
+                        st.session_state["temp_gemini_api_key"] = in_key.strip()
+                        st.rerun()
+
+    # 1) 업로드 + 텍스트 붙여넣기 영역
+    up_files = st.file_uploader(
+        "카톡 캡처 · PDF · TXT · DOCX 다중 업로드",
+        type=["png", "jpg", "jpeg", "webp", "pdf", "txt", "docx"],
+        accept_multiple_files=True,
+        key="kk_file_uploader",
+    )
+    pasted_txt = st.text_area(
+        "대화 텍스트 직접 붙여넣기 (선택)",
+        height=105,
+        placeholder="단톡방 대화 내용이나 브리핑 요약 텍스트를 그대로 붙여넣으세요...",
+        key="kk_pasted_text",
+    )
+
+    act_c1, act_c2 = st.columns([1.8, 1.0])
+    with act_c1:
+        if st.button(
+            "AI 자동 분석 실행",
+            type="primary",
+            use_container_width=True,
+            disabled=(not bool(api_key)),
+            key="kk_run_ai_btn",
+        ):
+            with st.spinner("Gemini 2.5 Flash로 카톡 대화·첨부파일을 분석 중입니다..."):
+                ok_ai, result, msg_ai = analyze_kakao_with_gemini(
+                    api_key=api_key,
+                    uploaded_files=up_files or [],
+                    pasted_text=pasted_txt,
+                    units=units,
+                )
+            if ok_ai:
+                st.session_state["kk_draft"] = result
+                st.session_state["kk_draft_ver"] = int(st.session_state.get("kk_draft_ver", 0)) + 1
+                st.success(f"{msg_ai} ({result['overall_summary']})")
+            else:
+                st.error(msg_ai)
+    with act_c2:
+        if st.button("수동 입력 표 열기", use_container_width=True, key="kk_open_manual_btn"):
+            st.session_state["kk_draft"] = {
+                "unit_updates": [
+                    {
+                        "반영": True, "동": "A동", "호수": "", "임차인명": "", "구분": "재계약협의",
+                        "진행상태": "연장협의중", "퇴실_또는_만기일": "", "보증금_조건메모": "",
+                        "확인필요사항": "", "의뢰부동산": "", "요약내용": "",
+                    }
+                ],
+                "repair_updates": [
+                    {
+                        "반영": True, "대상": "A동 공용부", "발생일": datetime.date.today().isoformat(),
+                        "수리항목": "", "상세내용": "", "비용": 0, "정산상태": "영수증대기", "비고": "",
+                    }
+                ],
+                "general_notes": "",
+                "overall_summary": "수동 입력 카톡방 정리",
+                "file_names": [getattr(f, "name", "") for f in (up_files or []) if f],
+                "raw_excerpt": (pasted_txt or "")[:2800],
+            }
+            st.session_state["kk_draft_ver"] = int(st.session_state.get("kk_draft_ver", 0)) + 1
+
+    # 2) 검토 및 수정 영역 (st.data_editor)
+    draft = st.session_state.get("kk_draft")
+    if isinstance(draft, dict):
+        dver = int(st.session_state.get("kk_draft_ver", 0))
+        st.divider()
+        st.markdown(f"**분석 요약:** {draft.get('overall_summary', '')}")
+        st.caption("오인식된 항목은 표에서 직접 수정하거나 맨 앞 [반영] 체크를 해제한 뒤 저장하세요.")
+
+        st.markdown("#### ① 호실별 재계약 · 퇴실 · 공실 연계 목록")
+        u_df_init = pd.DataFrame(draft.get("unit_updates") or [], columns=UNIT_EDITOR_COLUMNS)
+        if u_df_init.empty:
+            u_df_init = pd.DataFrame(columns=UNIT_EDITOR_COLUMNS)
+            u_df_init["반영"] = u_df_init["반영"].astype(bool)
+
+        edited_units = st.data_editor(
+            u_df_init,
+            num_rows="dynamic",
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "반영": st.column_config.CheckboxColumn("반영", default=True, width="small"),
+                "동": st.column_config.SelectboxColumn("동", options=["A동", "B동"], default="A동", width="small"),
+                "호수": st.column_config.TextColumn("호수", width="small"),
+                "임차인명": st.column_config.TextColumn("임차인명", width="small"),
+                "구분": st.column_config.SelectboxColumn("구분", options=UNIT_CATEGORY_OPTIONS, default="재계약협의"),
+                "진행상태": st.column_config.TextColumn("진행상태"),
+                "퇴실_또는_만기일": st.column_config.TextColumn("퇴실/만기일"),
+                "보증금_조건메모": st.column_config.TextColumn("보증금·조건"),
+                "확인필요사항": st.column_config.TextColumn("확인필요"),
+                "의뢰부동산": st.column_config.TextColumn("의뢰부동산"),
+                "요약내용": st.column_config.TextColumn("요약내용", width="large"),
+            },
+            key=f"kk_unit_editor_{dver}",
+        )
+
+        st.markdown("#### ② 수리 · 유지보수 및 정산 연계 목록")
+        r_df_init = pd.DataFrame(draft.get("repair_updates") or [], columns=REPAIR_EDITOR_COLUMNS)
+        if r_df_init.empty:
+            r_df_init = pd.DataFrame(columns=REPAIR_EDITOR_COLUMNS)
+            r_df_init["반영"] = r_df_init["반영"].astype(bool)
+            r_df_init["비용"] = r_df_init["비용"].astype(int)
+
+        edited_repairs = st.data_editor(
+            r_df_init,
+            num_rows="dynamic",
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "반영": st.column_config.CheckboxColumn("반영", default=True, width="small"),
+                "대상": st.column_config.TextColumn("대상 (호실/공용부)"),
+                "발생일": st.column_config.TextColumn("발생일"),
+                "수리항목": st.column_config.TextColumn("수리항목"),
+                "상세내용": st.column_config.TextColumn("상세내용", width="large"),
+                "비용": st.column_config.NumberColumn("비용 (원)", min_value=0, step=10000, format="%d"),
+                "정산상태": st.column_config.SelectboxColumn("정산상태", options=SETTLEMENT_OPTIONS, default="영수증대기"),
+                "비고": st.column_config.TextColumn("비고"),
+            },
+            key=f"kk_repair_editor_{dver}",
+        )
+
+        st.markdown("#### ③ 공통 중개 · 행정 메모")
+        edited_notes = st.text_area(
+            "공통 메모",
+            value=str(draft.get("general_notes") or ""),
+            height=80,
+            label_visibility="collapsed",
+            key=f"kk_notes_editor_{dver}",
+        )
+
+        sync_main_opt = st.checkbox(
+            "공실/퇴실예정 등 상태 변경을 메인 39가구 시트에도 반영",
+            value=True,
+            key=f"kk_sync_main_opt_{dver}",
+        )
+
+        if st.button(
+            "선택 항목 일괄 연계 및 구글 시트 저장",
+            type="primary",
+            use_container_width=True,
+            key=f"kk_commit_btn_{dver}",
+        ):
+            with st.spinner("호실 이력 · 수리내역 · 카톡기록을 일괄 저장하고 구글 시트에 동기화 중..."):
+                ok_c, msg_c = apply_kakao_linked_updates(
+                    unit_df=edited_units,
+                    repair_df=edited_repairs,
+                    general_notes=edited_notes,
+                    overall_summary=str(draft.get("overall_summary") or ""),
+                    file_names=list(draft.get("file_names") or []),
+                    raw_excerpt=str(draft.get("raw_excerpt") or ""),
+                    units=units,
+                    update_main_sheet=bool(sync_main_opt),
+                    sel_year=sel_year,
+                    sel_month=sel_month,
+                    active_script_url=active_script_url,
+                )
+            st.session_state.pop("kk_draft", None)
+            st.session_state["active_dialog"] = None
+            st.cache_data.clear()
+            if clear_caches_fn:
+                clear_caches_fn()
+            st.session_state["main_flash_msg"] = msg_c
+            st.rerun()
+
+    # 3) 과거 카톡방 업로드 기록 조회 (최신순)
+    st.divider()
+    past_logs = db.list_kakao_logs()
+    st.markdown(f"#### 과거 카톡방 업로드 기록 ({len(past_logs)}건)")
+    if not past_logs:
+        st.caption("아직 저장된 카톡방 업로드 기록이 없습니다. 위에서 대화 내용을 분석·저장하면 여기에 최신순으로 보관됩니다.")
+    else:
+        with st.container(height=210):
+            for lg in past_logs[:20]:
+                up_t = str(lg.get("uploaded_at") or "")
+                fnames = str(lg.get("file_names") or "-")
+                summ = str(lg.get("summary_text") or "")
+                u_cnt = db.parse_int_safe(lg.get("unit_count", 0))
+                r_cnt = db.parse_int_safe(lg.get("repair_count", 0))
+                g_note = str(lg.get("general_notes") or "").strip()
+                g_html = (
+                    f'<div style="margin-top:4px; color:#475569; font-size:0.76rem;">'
+                    f'{html_lib.escape(g_note).replace(chr(10), "<br/>")}</div>'
+                    if g_note
+                    else ""
+                )
+                st.markdown(
+                    f'<div style="background:#F8FAFC; border:1px solid #E2E8F0; border-left:3px solid #1E293B; '
+                    f'border-radius:8px; padding:8px 11px; margin-bottom:6px; font-size:0.8rem; color:#0F172A;">'
+                    f'<div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; margin-bottom:3px;">'
+                    f'<b>{html_lib.escape(up_t)}</b>'
+                    f'<span style="color:#1D4ED8; font-weight:700;">호실 {u_cnt}건 · 수리 {r_cnt}건 연계</span>'
+                    f'</div>'
+                    f'<div style="color:#334155; font-weight:600;">{html_lib.escape(summ)}</div>'
+                    f'<div style="color:#64748B; font-size:0.74rem; margin-top:2px;">파일: {html_lib.escape(fnames)}</div>'
+                    f'{g_html}'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )

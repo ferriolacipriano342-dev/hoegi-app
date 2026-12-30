@@ -9,7 +9,7 @@ import requests
 
 import core_db as db
 
-SYNC_VER = "7.0"
+SYNC_VER = "8.0"
 
 RENEWAL_HEADERS = [
     "이력ID",
@@ -29,6 +29,31 @@ RENEWAL_HEADERS = [
     "첨부파일데이터",
     "임대차신고여부",
     "등록일시",
+]
+
+REPAIR_LEDGER_HEADERS = [
+    "기록ID",
+    "대상",
+    "동",
+    "호수",
+    "발생일",
+    "수리항목",
+    "상세내용",
+    "비용",
+    "정산상태",
+    "비고",
+    "등록일시",
+]
+
+KAKAO_LOG_HEADERS = [
+    "기록ID",
+    "업로드일시",
+    "파일명",
+    "요약내용",
+    "호실연계건수",
+    "수리연계건수",
+    "공통메모",
+    "원문발췌",
 ]
 
 DEFAULT_BROKER_FALLBACK_URL = (
@@ -148,10 +173,20 @@ const SHEET_REPAIRS   = "수리보수이력";
 const SHEET_SCHEDULES = "일정관리";
 const SHEET_BROKERS   = "중개업소";
 const SHEET_RENEWALS  = "재계약이력";
+const SHEET_REPAIR_LEDGER = "수리내역";
+const SHEET_KAKAO_LOGS    = "카톡대화기록";
 const RENEWAL_HEADERS = [
   "이력ID", "동", "호수", "임차인명", "계약유형(정식재계약/약식문자연장)",
   "이전만기일", "새시작일", "새만기일", "보증금", "월세", "관리비",
   "진행상태", "약식문자내용", "첨부파일명", "첨부파일데이터", "임대차신고여부", "등록일시"
+];
+const REPAIR_LEDGER_HEADERS = [
+  "기록ID", "대상", "동", "호수", "발생일", "수리항목", "상세내용",
+  "비용", "정산상태", "비고", "등록일시"
+];
+const KAKAO_LOG_HEADERS = [
+  "기록ID", "업로드일시", "파일명", "요약내용", "호실연계건수",
+  "수리연계건수", "공통메모", "원문발췌"
 ];
 
 function jsonOut(obj) {
@@ -546,6 +581,71 @@ function deleteRenewalInSheet(ss, historyId) {
   return 0;
 }
 
+function ensureSimpleLedgerSheet(ss, sheetName, defaultHeaders) {
+  let sh = ss.getSheetByName(sheetName);
+  if (sh) {
+    if (sh.getLastRow() < 1) {
+      sh.getRange(1, 1, 1, defaultHeaders.length)
+        .setValues([defaultHeaders])
+        .setBackground("#e9eff7")
+        .setFontColor("#1e293b")
+        .setFontWeight("bold")
+        .setHorizontalAlignment("center");
+      sh.setFrozenRows(1);
+    }
+    return sh;
+  }
+  sh = ss.insertSheet(sheetName);
+  sh.getRange(1, 1, 1, defaultHeaders.length)
+    .setValues([defaultHeaders])
+    .setBackground("#e9eff7")
+    .setFontColor("#1e293b")
+    .setFontWeight("bold")
+    .setHorizontalAlignment("center");
+  sh.setFrozenRows(1);
+  sh.autoResizeColumns(1, defaultHeaders.length);
+  return sh;
+}
+
+function upsertRowsByKey(ss, sheetName, defaultHeaders, keyColName, items, numCols) {
+  const sh = ensureSimpleLedgerSheet(ss, sheetName, defaultHeaders);
+  const lastRow = sh.getLastRow();
+  const lastCol = Math.max(sh.getLastColumn(), defaultHeaders.length);
+  const rawHeaders = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(h => String(h || "").trim());
+  const useHeaders = rawHeaders[0] ? rawHeaders : defaultHeaders;
+  const idCol = useHeaders.indexOf(keyColName);
+  const existingMap = {};
+  if (lastRow >= 2 && idCol >= 0) {
+    const idVals = sh.getRange(2, idCol + 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < idVals.length; i++) {
+      const k = String(idVals[i][0] || "").trim();
+      if (k) existingMap[k] = i + 2;
+    }
+  }
+  let saved = 0;
+  for (let i = 0; i < items.length; i++) {
+    const rec = items[i] || {};
+    const kid = String(rec[keyColName] || "").trim();
+    if (!kid) continue;
+    const rowArr = useHeaders.map(h => (rec[h] === undefined || rec[h] === null) ? "" : rec[h]);
+    if (existingMap[kid]) {
+      sh.getRange(existingMap[kid], 1, 1, useHeaders.length).setValues([rowArr]);
+    } else {
+      sh.appendRow(rowArr);
+      const newRowNum = sh.getLastRow();
+      existingMap[kid] = newRowNum;
+      (numCols || []).forEach(colName => {
+        const ci = useHeaders.indexOf(colName);
+        if (ci >= 0) {
+          sh.getRange(newRowNum, ci + 1).setNumberFormat("#,##0").setHorizontalAlignment("right");
+        }
+      });
+    }
+    saved++;
+  }
+  return saved;
+}
+
 function doGet(e) {
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -584,14 +684,29 @@ function doGet(e) {
       });
     }
 
+    if (action === "kakao_logs") {
+      ensureSimpleLedgerSheet(ss, SHEET_KAKAO_LOGS, KAKAO_LOG_HEADERS);
+      const logsOnly = readSheetObjects(ss, SHEET_KAKAO_LOGS);
+      return jsonOut({
+        ok: true,
+        spreadsheetName: ss.getName(),
+        syncedAt: nowStr,
+        kakao_logs: logsOnly
+      });
+    }
+
     ensureBrokersSheet(ss);
     ensureRenewalsSheet(ss);
+    ensureSimpleLedgerSheet(ss, SHEET_REPAIR_LEDGER, REPAIR_LEDGER_HEADERS);
+    ensureSimpleLedgerSheet(ss, SHEET_KAKAO_LOGS, KAKAO_LOG_HEADERS);
     const contracts = readSheetObjects(ss, SHEET_CONTRACTS);
     const payments  = readSheetObjects(ss, SHEET_PAYMENTS);
     const repairs   = readSheetObjects(ss, SHEET_REPAIRS);
     const schedules = readSheetObjects(ss, SHEET_SCHEDULES);
     const brokers   = readSheetObjects(ss, SHEET_BROKERS);
     const renewals  = readSheetObjects(ss, SHEET_RENEWALS);
+    const repairLedger = readSheetObjects(ss, SHEET_REPAIR_LEDGER);
+    const kakaoLogs    = readSheetObjects(ss, SHEET_KAKAO_LOGS);
     const monthlyMatrix = readMonthlyMatrix(ss, yearParam);
 
     return jsonOut({
@@ -605,6 +720,8 @@ function doGet(e) {
       schedules: schedules,
       brokers: brokers,
       renewals: renewals,
+      repair_ledger: repairLedger,
+      kakao_logs: kakaoLogs,
       monthly_matrix: monthlyMatrix
     });
   } catch (err) {
@@ -697,6 +814,28 @@ function doPost(e) {
       });
     }
 
+    if (payload.action === "upsert_repair_ledger" && Array.isArray(payload.repair_ledger)) {
+      const savedCnt = upsertRowsByKey(ss, SHEET_REPAIR_LEDGER, REPAIR_LEDGER_HEADERS, "기록ID", payload.repair_ledger, ["비용"]);
+      return jsonOut({
+        ok: true,
+        message: "수리내역 시트 저장 완료",
+        spreadsheetName: ss.getName(),
+        syncedAt: nowStr,
+        saved: savedCnt
+      });
+    }
+
+    if (payload.action === "upsert_kakao_log" && Array.isArray(payload.kakao_logs)) {
+      const savedCnt = upsertRowsByKey(ss, SHEET_KAKAO_LOGS, KAKAO_LOG_HEADERS, "기록ID", payload.kakao_logs, ["호실연계건수", "수리연계건수"]);
+      return jsonOut({
+        ok: true,
+        message: "카톡대화기록 시트 저장 완료",
+        spreadsheetName: ss.getName(),
+        syncedAt: nowStr,
+        saved: savedCnt
+      });
+    }
+
     const counts = {};
 
     if (Array.isArray(payload.contracts) && Array.isArray(payload.contract_headers)) {
@@ -752,6 +891,16 @@ function doPost(e) {
       counts.renewals = upsertRenewalsInSheet(ss, payload.renewals);
     } else {
       counts.renewals = Math.max(0, (ss.getSheetByName(SHEET_RENEWALS).getLastRow() || 1) - 1);
+    }
+
+    ensureSimpleLedgerSheet(ss, SHEET_REPAIR_LEDGER, REPAIR_LEDGER_HEADERS);
+    if (Array.isArray(payload.repair_ledger) && payload.repair_ledger.length > 0) {
+      counts.repair_ledger = upsertRowsByKey(ss, SHEET_REPAIR_LEDGER, REPAIR_LEDGER_HEADERS, "기록ID", payload.repair_ledger, ["비용"]);
+    }
+
+    ensureSimpleLedgerSheet(ss, SHEET_KAKAO_LOGS, KAKAO_LOG_HEADERS);
+    if (Array.isArray(payload.kakao_logs) && payload.kakao_logs.length > 0) {
+      counts.kakao_logs = upsertRowsByKey(ss, SHEET_KAKAO_LOGS, KAKAO_LOG_HEADERS, "기록ID", payload.kakao_logs, ["호실연계건수", "수리연계건수"]);
     }
 
     return jsonOut({
@@ -969,6 +1118,8 @@ def push_to_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
 
     renewals_raw = db.list_renewals()
     renewals_payload = [renewal_row_to_sheet_dict(r) for r in renewals_raw]
+    repair_ledger_payload = [repair_row_to_ledger_dict(r) for r in repairs_raw]
+    kakao_logs_payload = [kakao_log_to_sheet_dict(k) for k in db.list_kakao_logs()]
 
     body = {
         "contract_headers": CSV_COLUMNS,
@@ -981,6 +1132,8 @@ def push_to_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
         "schedules": schedules_payload,
         "renewal_headers": RENEWAL_HEADERS,
         "renewals": renewals_payload,
+        "repair_ledger": repair_ledger_payload,
+        "kakao_logs": kakao_logs_payload,
         "monthly_matrix": monthly_matrix,
         "meta": {"year": year, "month": month, "exportedAt": datetime.datetime.now().isoformat()},
     }
@@ -1031,6 +1184,8 @@ def pull_from_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
         schedules = data.get("schedules") or []
         brokers = data.get("brokers") or []
         renewals = data.get("renewals") or []
+        repair_ledger = data.get("repair_ledger") or []
+        kakao_logs = data.get("kakao_logs") or []
         monthly_matrix = data.get("monthly_matrix") or []
         matrix_year = db.parse_int_safe(data.get("matrixYear")) or year
 
@@ -1050,6 +1205,8 @@ def pull_from_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
             monthly_matrix_rows=monthly_matrix if monthly_matrix else None,
             matrix_year=matrix_year,
             renewals_rows=renewals if renewals else None,
+            repair_ledger_rows=repair_ledger if repair_ledger else None,
+            kakao_logs_rows=kakao_logs if kakao_logs else None,
         )
         now_str = data.get("syncedAt") or datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         db.set_setting("last_sync_at", now_str)
@@ -1331,6 +1488,110 @@ def delete_renewal_from_sheet(url: str, history_id: str) -> Tuple[bool, str]:
         return True, "구글 시트 '재계약이력'에서도 삭제 완료"
     except Exception as e:
         return False, f"시트 삭제 오류: {e}"
+
+
+# ==============================================================================
+# 수리내역(수리내역 탭) 및 카톡대화기록(카톡대화기록 탭) 구글 시트 전용 동기화
+# ==============================================================================
+def repair_row_to_ledger_dict(r: Dict[str, Any]) -> Dict[str, Any]:
+    dong = str(r.get("dong") or "").strip()
+    room = str(r.get("room") or "").replace("호", "").strip()
+    if room in ("공통", "전체", "공용부"):
+        target = f"{dong} 공용부" if dong in ("A동", "B동") else "전체 공용부"
+    else:
+        target = f"{dong} {room}호".strip()
+    lid = str(r.get("ledger_id") or "").strip() or f"RP-ID-{r.get('id', '')}"
+    return {
+        "기록ID": lid,
+        "대상": target,
+        "동": dong,
+        "호수": room,
+        "발생일": str(r.get("repair_date") or ""),
+        "수리항목": str(r.get("title") or ""),
+        "상세내용": str(r.get("description") or ""),
+        "비용": db.parse_int_safe(r.get("cost", 0)),
+        "정산상태": str(r.get("settlement_status") or "정산완료"),
+        "비고": str(r.get("note") or ""),
+        "등록일시": str(r.get("created_at") or ""),
+    }
+
+
+def kakao_log_to_sheet_dict(k: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "기록ID": str(k.get("log_id") or ""),
+        "업로드일시": str(k.get("uploaded_at") or ""),
+        "파일명": str(k.get("file_names") or ""),
+        "요약내용": str(k.get("summary_text") or ""),
+        "호실연계건수": db.parse_int_safe(k.get("unit_count", 0)),
+        "수리연계건수": db.parse_int_safe(k.get("repair_count", 0)),
+        "공통메모": str(k.get("general_notes") or ""),
+        "원문발췌": str(k.get("raw_excerpt") or "")[:3000],
+    }
+
+
+def push_repair_ledger_to_sheet(url: str, repair_rows: List[Dict[str, Any]]) -> Tuple[bool, str]:
+    u = (url or "").strip()
+    if not u.startswith("https://script.google.com/"):
+        return True, "로컬 DB 저장 완료"
+    if not repair_rows:
+        return True, "저장할 수리내역 없음"
+    payload = {
+        "action": "upsert_repair_ledger",
+        "repair_ledger": [repair_row_to_ledger_dict(r) for r in repair_rows],
+    }
+    try:
+        resp = requests.post(
+            u,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            timeout=25,
+            allow_redirects=True,
+        )
+        ok, data, msg = _parse_apps_script_response(resp)
+        if not ok:
+            return False, f"수리내역 시트 반영 실패: {msg}"
+        return True, f"수리내역 {data.get('saved', len(repair_rows))}건 저장"
+    except Exception as e:
+        return False, f"수리내역 시트 오류: {e}"
+
+
+def push_kakao_log_to_sheet(url: str, log_rec: Dict[str, Any]) -> Tuple[bool, str]:
+    u = (url or "").strip()
+    if not u.startswith("https://script.google.com/"):
+        return True, "로컬 DB 저장 완료"
+    payload = {
+        "action": "upsert_kakao_log",
+        "kakao_logs": [kakao_log_to_sheet_dict(log_rec)],
+    }
+    try:
+        resp = requests.post(
+            u,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            timeout=20,
+            allow_redirects=True,
+        )
+        ok, _, msg = _parse_apps_script_response(resp)
+        if not ok:
+            return False, f"카톡대화기록 시트 반영 실패: {msg}"
+        return True, "카톡대화기록 저장 완료"
+    except Exception as e:
+        return False, f"카톡대화기록 시트 오류: {e}"
+
+
+def fetch_kakao_logs_from_sheet(url: str) -> Tuple[bool, int, str]:
+    u = (url or "").strip()
+    if not u.startswith("https://script.google.com/"):
+        return False, 0, "Apps Script URL 미연결"
+    try:
+        resp = requests.get(u, params={"action": "kakao_logs"}, timeout=15, allow_redirects=True)
+        ok, data, msg = _parse_apps_script_response(resp)
+        if not ok:
+            return False, 0, msg
+        cnt = db.sync_kakao_logs_from_rows(data.get("kakao_logs") or [])
+        return True, cnt, f"카톡대화기록 {cnt}건 동기화 완료"
+    except Exception as e:
+        return False, 0, f"카톡대화기록 불러오기 오류: {e}"
 
 
 

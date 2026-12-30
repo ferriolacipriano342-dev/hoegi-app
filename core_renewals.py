@@ -20,7 +20,7 @@ try:
 except Exception:
     HAS_PIL = False
 
-RENEWALS_VER = "8.0"
+RENEWALS_VER = "8.1"
 
 COMPLETED_RENEWAL_STATUSES = {
     "문자합의완료",
@@ -535,10 +535,18 @@ def show_renewal_status_dialog(
 
             c_info, c_stat, c_btn = st.columns([1.55, 1.35, 1.05])
             with c_info:
+                chk_txt = str(u.get("needs_check_text") or "").strip()
+                chk_badge = (
+                    f' <span style="background:#FEF2F2; color:#B91C1C; border:1px solid #FCA5A5; '
+                    f'padding:2px 7px; border-radius:999px; font-size:0.72rem; font-weight:800;" '
+                    f'title="{html_lib.escape(chk_txt)}">확인필요</span>'
+                    if chk_txt
+                    else ""
+                )
                 st.markdown(
                     f'<div style="padding-top:4px; line-height:1.35;">'
                     f'<b style="color:#0f172a; font-size:0.95rem;">{html_lib.escape(u["room_label"])}</b> '
-                    f'<span style="color:#334155; font-weight:700;">{html_lib.escape(u["tenant_name"])}</span><br/>'
+                    f'<span style="color:#334155; font-weight:700;">{html_lib.escape(u["tenant_name"])}</span>{chk_badge}<br/>'
                     f'<span style="color:#64748b; font-size:0.8rem;">만기 {html_lib.escape(u["expiry_date"])}</span> '
                     f'{dday_badge}'
                     f'</div>',
@@ -936,6 +944,12 @@ def render_renewal_management_view(
 
     rep_st = selected_unit["report_status"]
     rep_pill_cls = "pill-rep-done" if rep_st == "완료" else ("pill-rep-na" if rep_st == "대상아님" else "pill-rep-miss")
+    chk_txt_u = str(selected_unit.get("needs_check_text") or "").strip()
+    chk_pill_u = (
+        f'<span class="pill pill-check" title="{html_lib.escape(chk_txt_u)}">확인필요: {html_lib.escape(chk_txt_u[:28])}</span>'
+        if chk_txt_u
+        else ""
+    )
 
     st.markdown(
         f'<div class="erp-unit-shell">'
@@ -943,7 +957,7 @@ def render_renewal_management_view(
         f'<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">'
         f'<span class="erp-unit-shell-title">{html_lib.escape(selected_unit["room_label"])}'
         f'<span class="erp-unit-shell-tenant">{html_lib.escape(selected_unit["tenant_name"])}</span></span>'
-        f'{exp_pill_html}'
+        f'{exp_pill_html}{chk_pill_u}'
         f'</div>'
         f'{quick_contact_html}'
         f'</div>'
@@ -988,15 +1002,26 @@ def render_renewal_management_view(
         for idx, rec in enumerate(room_history):
             hid = str(rec.get("history_id") or "")
             ctype = str(rec.get("contract_type") or "정식재계약")
+            is_kakao_type = "카톡" in ctype
             is_sms_type = "약식" in ctype or "문자" in ctype
-            type_badge = (
-                '<span class="pill" style="background:#FEF3C7; color:#92400E; border:1px solid #FCD34D;">약식문자연장</span>'
-                if is_sms_type
-                else '<span class="pill" style="background:#EFF6FF; color:#1E40AF; border:1px solid #BFDBFE;">정식재계약</span>'
-            )
+            if is_kakao_type:
+                type_badge = '<span class="pill" style="background:#F0FDFA; color:#0F766E; border:1px solid #99F6E4;">카톡진행기록</span>'
+                hist_accent = "#0F766E"
+            elif is_sms_type:
+                type_badge = '<span class="pill" style="background:#FEF3C7; color:#92400E; border:1px solid #FCD34D;">약식문자연장</span>'
+                hist_accent = "#D97706"
+            else:
+                type_badge = '<span class="pill" style="background:#EFF6FF; color:#1E40AF; border:1px solid #BFDBFE;">정식재계약</span>'
+                hist_accent = "#2563EB"
             p_status = str(rec.get("progress_status") or "만기임박(협의전)")
             rep_s = str(rec.get("report_status") or "미완료")
             created_s = str(rec.get("created_at") or "")
+            rec_chk = db.extract_needs_check(rec)
+            rec_chk_pill = (
+                f'<span class="pill pill-check" title="{html_lib.escape(rec_chk)}">확인필요</span>'
+                if rec_chk
+                else ""
+            )
 
             prev_rec = room_history[idx + 1] if idx + 1 < len(room_history) else None
             dep_diff = _format_diff_badge(rec["deposit"], prev_rec["deposit"]) if prev_rec else ""
@@ -1007,21 +1032,21 @@ def render_renewal_management_view(
             sms_block = ""
             if sms_txt:
                 escaped_sms = html_lib.escape(sms_txt).replace("\n", "<br/>")
+                memo_title = "카톡방 진행 · 협의 내용" if is_kakao_type else "약식 문자 · 카톡 연장 합의 내용"
                 sms_block = (
                     '<div style="margin-top:8px; background:#F8FAFC; border:1px solid #E2E8F0; '
-                    'border-left:3px solid #2563EB; border-radius:6px; padding:9px 11px; '
+                    f'border-left:3px solid {hist_accent}; border-radius:6px; padding:9px 11px; '
                     'font-size:0.84rem; color:#1E293B; line-height:1.5;">'
-                    '<div style="font-size:0.73rem; font-weight:700; color:#475569; margin-bottom:3px;">약식 문자 · 카톡 연장 합의 내용</div>'
+                    f'<div style="font-size:0.73rem; font-weight:700; color:#475569; margin-bottom:3px;">{memo_title}</div>'
                     f'{escaped_sms}'
                     '</div>'
                 )
 
-            hist_accent = "#D97706" if is_sms_type else "#2563EB"
             st.markdown(
                 f'<div class="erp-hist-card" style="--hist-accent:{hist_accent};">'
                 f'<div class="unit-head" style="margin-bottom:8px;">'
                 f'<div class="unit-title" style="font-size:0.94rem;">{len(room_history) - idx}차 기록 · {html_lib.escape(rec.get("tenant_name") or selected_unit["tenant_name"])}</div>'
-                f'<div class="pill-row">{type_badge}{_status_pill_html(p_status)}'
+                f'<div class="pill-row">{type_badge}{_status_pill_html(p_status)}{rec_chk_pill}'
                 f'<span class="pill pill-rep-done">신고 {html_lib.escape(rep_s)}</span></div>'
                 f'</div>'
                 f'<div class="unit-meta-grid">'

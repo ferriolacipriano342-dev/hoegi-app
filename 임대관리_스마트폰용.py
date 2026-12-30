@@ -15,16 +15,22 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 import core_db as db
+import core_kakao as kakao_mod
 import core_law as law_mod
 import core_refs as refs_mod
 import core_renewals as renewals_mod
 import core_sync as sync_mod
 
 # Streamlit Cloud 핫리로드 시 이전 모듈 캐시로 인한 AttributeError 방지
-if getattr(sync_mod, "SYNC_VER", "") != "7.0" or getattr(renewals_mod, "RENEWALS_VER", "") != "8.0":
+if (
+    getattr(sync_mod, "SYNC_VER", "") != "8.0"
+    or getattr(renewals_mod, "RENEWALS_VER", "") != "8.1"
+    or getattr(kakao_mod, "KAKAO_VER", "") != "8.0"
+):
     db = importlib.reload(db)
     sync_mod = importlib.reload(sync_mod)
     renewals_mod = importlib.reload(renewals_mod)
+    kakao_mod = importlib.reload(kakao_mod)
 
 # ==============================================================================
 # 0. 페이지 설정 (데스크탑 와이드 자동 적응 · 모바일 사이드바 자동 접힘)
@@ -1003,6 +1009,7 @@ st.markdown(
         .pill-exp-red {{ background: #ffedd5; color: #9a3412; border: 1px solid #fdba74; }}
         .pill-exp-ext {{ background: #ecfdf5; color: #047857; border: 1px solid #6ee7b7; }}
         .pill-exp-ok {{ background: #f1f5f9; color: #1e293b; border: 1px solid #cbd5e1; }}
+        .pill-check {{ background: #fef2f2; color: #b91c1c; border: 1px solid #fca5a5; }}
         .pill-rep-done {{ background: #dbeafe; color: #1e3a8a; border: 1px solid #93c5fd; }}
         .pill-rep-miss {{ background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }}
         .pill-rep-na {{ background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; }}
@@ -1243,6 +1250,15 @@ with st.sidebar:
         st.session_state["fullscreen_ref"] = None
         st.session_state["sidebar_view"] = "renewal"
         st.rerun()
+    if st.button(
+        "카톡방 대화내용",
+        type="secondary",
+        use_container_width=True,
+        key="nav_open_kakao",
+    ):
+        st.session_state["fullscreen_ref"] = None
+        st.session_state["active_dialog"] = "kakao_sync"
+        st.rerun()
 
     st.divider()
 
@@ -1476,8 +1492,8 @@ if (
     st.session_state["renewal_dialog_auto_shown"] = True
     st.session_state["active_dialog"] = "expiring"
 
-# 5열 ERP 상단 액션 툴바 (기본 대시보드 | 최근 재계약 | 최근 신규계약 | 만기임박 현황 | 시트 새로고침)
-tb1, tb2, tb3, tb4, tb5 = st.columns(5)
+# 6열 ERP 상단 액션 툴바 (기본 대시보드 | 카톡방 대화내용 | 최근 재계약 | 최근 신규계약 | 만기임박 현황 | 시트 새로고침)
+tb1, tb_kk, tb2, tb3, tb4, tb5 = st.columns([1.0, 1.1, 0.95, 1.0, 1.2, 0.95])
 with tb1:
     if st.button(
         "기본 대시보드",
@@ -1486,6 +1502,15 @@ with tb1:
         key="erp_tb_main",
     ):
         st.session_state["sidebar_view"] = "main"
+        st.rerun()
+with tb_kk:
+    if st.button(
+        "카톡방 대화내용",
+        type="secondary",
+        use_container_width=True,
+        key="erp_tb_kakao",
+    ):
+        st.session_state["active_dialog"] = "kakao_sync"
         st.rerun()
 with tb2:
     if st.button(
@@ -1556,6 +1581,15 @@ elif _dlg_to_open == "recent_renewals":
 elif _dlg_to_open == "recent_new":
     st.session_state["active_dialog"] = None
     renewals_mod.show_recent_new_contracts_dialog(units)
+elif _dlg_to_open == "kakao_sync":
+    st.session_state["active_dialog"] = None
+    kakao_mod.show_kakao_sync_dialog(
+        units=units,
+        sel_year=sel_year,
+        sel_month=sel_month,
+        active_script_url=active_script_url,
+        clear_caches_fn=_clear_broker_form_state,
+    )
 
 if active_view == "renewal":
     renewals_mod.render_renewal_management_view(
@@ -1804,6 +1838,10 @@ def render_unit_card(u: Dict[str, Any]) -> None:
     else:
         rep_pill = '<span class="pill pill-rep-miss">신고미완료</span>'
 
+    chk_pill = ""
+    if u.get("needs_check"):
+        chk_pill = f'<span class="pill pill-check" title="{html_lib.escape(str(u.get("needs_check_text") or ""))}">확인필요</span>'
+
     period_str = f"{u['start_date'] or '미입력'} ~ {u['expiry_date'] or '미입력'}"
     rent_str = (
         f"월 {db.format_manwon(u['rent'])} + 관 {db.format_manwon(u['maintenance_fee'])}"
@@ -1812,10 +1850,13 @@ def render_unit_card(u: Dict[str, Any]) -> None:
     )
     note_html = ""
     note_parts = []
+    if u.get("needs_check_text"):
+        note_parts.append(f"[확인필요] {u['needs_check_text']}")
     if u["note"]:
-        note_parts.append(f"📝 {u['note']}")
+        note_parts.append(f"메모: {u['note']}")
     if u["repair_count"] > 0:
-        note_parts.append(f"🔧 수리 {u['repair_count']}건 ({u['repair_summary']})")
+        unsettled_txt = f" · 미정산 {u['unsettled_repair_count']}건" if u.get("unsettled_repair_count", 0) > 0 else ""
+        note_parts.append(f"수리 {u['repair_count']}건{unsettled_txt} ({u['repair_summary']})")
     if note_parts:
         note_html = f'<div class="unit-note">{html_lib.escape(" | ".join(note_parts))}</div>'
 
@@ -1840,7 +1881,7 @@ def render_unit_card(u: Dict[str, Any]) -> None:
         f'<div class="unit-head">'
         f'<div class="unit-title">{html_lib.escape(u["room_label"])}'
         f'<span class="unit-tenant">{html_lib.escape(u["tenant_name"])}</span></div>'
-        f'<div class="pill-row">{pay_pill}{exp_pill}{rep_pill}</div>'
+        f'<div class="pill-row">{pay_pill}{exp_pill}{rep_pill}{chk_pill}</div>'
         f'</div>'
         f'<div class="unit-meta-grid">'
         f'<div class="unit-meta-item"><span class="unit-meta-k">보증금</span>'
@@ -2056,6 +2097,47 @@ with tab_main:
         '</div>'
     )
     st.markdown(kpi_html, unsafe_allow_html=True)
+
+    # 2-B) 공용부 수리 · 미정산 수리 현황 (해당 내역이 있을 때만 깔끔하게 표시)
+    common_unsettled = db.list_common_or_unsettled_repairs()
+    if common_unsettled:
+        unsettled_cnt = sum(
+            1 for r in common_unsettled if str(r.get("settlement_status") or "정산완료") in ("영수증대기", "정산예정")
+        )
+        with st.expander(
+            f"공용부 수리 · 미정산 현황 (총 {len(common_unsettled)}건 · 미정산 {unsettled_cnt}건)",
+            expanded=(unsettled_cnt > 0),
+        ):
+            for r in common_unsettled[:10]:
+                s_st = str(r.get("settlement_status") or "정산완료")
+                s_bg = "#FEF2F2" if s_st == "영수증대기" else ("#FEF3C7" if s_st == "정산예정" else "#ECFDF5")
+                s_fg = "#B91C1C" if s_st == "영수증대기" else ("#92400E" if s_st == "정산예정" else "#047857")
+                rm_s = str(r.get("room") or "공용부")
+                rm_disp = rm_s if rm_s in ("공통", "전체", "공용부") or rm_s.endswith("호") else f"{rm_s}호"
+                cost_s = db.format_won(r.get("cost", 0)) if db.parse_int_safe(r.get("cost", 0)) > 0 else "비용 미확인"
+                rc_info, rc_act = st.columns([4.4, 1.0])
+                with rc_info:
+                    st.markdown(
+                        f'<div style="background:#FFFFFF; border:1px solid #E2E8F0; border-left:3px solid {s_fg}; '
+                        f'border-radius:8px; padding:7px 11px; font-size:0.82rem; color:#0F172A;">'
+                        f'<b>{html_lib.escape(str(r.get("dong") or "공통"))} {html_lib.escape(rm_disp)}</b> · '
+                        f'<b>{html_lib.escape(str(r.get("title") or ""))}</b> '
+                        f'<span style="background:{s_bg}; color:{s_fg}; padding:1px 7px; border-radius:999px; font-size:0.72rem; font-weight:700;">{html_lib.escape(s_st)}</span> '
+                        f'<span style="color:#475569; margin-left:6px;">{html_lib.escape(str(r.get("repair_date") or ""))} · {html_lib.escape(cost_s)}</span>'
+                        + (f'<div style="color:#64748B; font-size:0.76rem; margin-top:2px;">{html_lib.escape(str(r.get("description") or ""))}</div>' if r.get("description") else "")
+                        + '</div>',
+                        unsafe_allow_html=True,
+                    )
+                with rc_act:
+                    if s_st != "정산완료":
+                        if st.button("정산완료", key=f"dash_settle_{r['id']}", use_container_width=True):
+                            upd_r = db.update_repair_settlement(int(r["id"]), "정산완료")
+                            if upd_r and active_script_url:
+                                sync_mod.push_repair_ledger_to_sheet(active_script_url, [upd_r])
+                            st.cache_data.clear()
+                            st.rerun()
+                    else:
+                        st.button("완료됨", key=f"dash_settled_{r['id']}", disabled=True, use_container_width=True)
 
     # 3) 간결한 1줄 통합 필터바 (데스크탑 3열 나란히 · 모바일 깔끔하게 압축)
     filter_choices = [

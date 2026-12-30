@@ -146,6 +146,38 @@ def init_tables() -> None:
         )
         """
     )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS kakao_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            log_id TEXT UNIQUE NOT NULL,
+            uploaded_at TEXT DEFAULT '',
+            file_names TEXT DEFAULT '',
+            summary_text TEXT DEFAULT '',
+            unit_count INTEGER DEFAULT 0,
+            repair_count INTEGER DEFAULT 0,
+            general_notes TEXT DEFAULT '',
+            raw_excerpt TEXT DEFAULT ''
+        )
+        """
+    )
+
+    # repairs 테이블에 정산상태/비고/외부기록ID 컬럼 안전 추가
+    cur.execute("PRAGMA table_info(repairs)")
+    rep_cols = {row[1] for row in cur.fetchall()}
+    for r_col, r_ddl in [
+        ("settlement_status", "ALTER TABLE repairs ADD COLUMN settlement_status TEXT DEFAULT '정산완료'"),
+        ("note", "ALTER TABLE repairs ADD COLUMN note TEXT DEFAULT ''"),
+        ("ledger_id", "ALTER TABLE repairs ADD COLUMN ledger_id TEXT DEFAULT ''"),
+    ]:
+        if r_col not in rep_cols:
+            cur.execute(r_ddl)
+
+    # renewals 테이블에 확인필요 메모 컬럼 안전 추가
+    cur.execute("PRAGMA table_info(renewals)")
+    rn_cols = {row[1] for row in cur.fetchall()}
+    if "check_required" not in rn_cols:
+        cur.execute("ALTER TABLE renewals ADD COLUMN check_required TEXT DEFAULT ''")
 
     # 기존 contracts 테이블에 신규 컬럼 안전 추가 (기존 데이터 100% 보존)
     cur.execute("PRAGMA table_info(contracts)")
@@ -371,7 +403,22 @@ def get_contracts_with_status(year: int, month: int) -> List[Dict[str, Any]]:
     )
     repair_map = {(r["dong"], r["room_clean"]): dict(r) for r in cur.fetchall()}
 
-    # 호실별 최신 재계약/연장 이력 조회 (완료 상태 및 사전 연장 여부 판별용)
+    # 호실별 미정산 수리 건수 조회
+    unsettled_repair_map: Dict[Tuple[str, str], int] = {}
+    try:
+        for ur in cur.execute(
+            """
+            SELECT dong, REPLACE(room, '호', '') AS room_clean, COUNT(*) AS cnt
+            FROM repairs
+            WHERE COALESCE(settlement_status, '정산완료') IN ('영수증대기', '정산예정')
+            GROUP BY dong, room_clean
+            """
+        ).fetchall():
+            unsettled_repair_map[(ur["dong"], ur["room_clean"])] = int(ur["cnt"])
+    except Exception:
+        pass
+
+    # 호실별 최신 재계약/연장 이력 조회 (완료 상태, 사전 연장, 확인필요 판별용)
     latest_renewal_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
     try:
         for rr in cur.execute(
@@ -420,6 +467,9 @@ def get_contracts_with_status(year: int, month: int) -> List[Dict[str, Any]]:
         rn_status = str(latest_rn.get("progress_status") or "").strip()
         c["latest_renewal_status"] = rn_status
         c["is_renewal_completed"] = rn_status in completed_rn_statuses
+        c["needs_check_text"] = extract_needs_check(latest_rn)
+        c["needs_check"] = bool(c["needs_check_text"])
+        c["unsettled_repair_count"] = unsettled_repair_map.get((c["dong"], room_clean), 0)
 
         # 계약 만기 및 연장확정 배지 계산
         start_dt = parse_date_safe(c["start_date"])
@@ -769,16 +819,24 @@ def add_repair(
     photo_path: str = "",
     receipt_path: str = "",
     also_add_schedule: bool = True,
+    settlement_status: str = "정산완료",
+    note: str = "",
+    ledger_id: str = "",
 ) -> int:
     conn = get_db()
     cur = conn.cursor()
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    s_stat = str(settlement_status or "정산완료").strip()
+    if s_stat not in ("영수증대기", "정산예정", "정산완료"):
+        s_stat = "정산완료"
+    lid = str(ledger_id or "").strip() or f"RP-{datetime.datetime.now().strftime('%Y%m%d%H%M%S%f')[:17]}"
     cur.execute(
         """
         INSERT INTO repairs (
             dong, room, repair_date, category, title, description,
-            cost, photo_path, receipt_path, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            cost, photo_path, receipt_path, created_at,
+            settlement_status, note, ledger_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             dong,
@@ -791,11 +849,14 @@ def add_repair(
             photo_path,
             receipt_path,
             now_str,
+            s_stat,
+            str(note or "").strip(),
+            lid,
         ),
     )
     rid = cur.lastrowid
     if also_add_schedule:
-        rm_disp = room if room in ("공통", "전체") or room.endswith("호") else f"{room}호"
+        rm_disp = room if room in ("공통", "전체", "공용부") or room.endswith("호") else f"{room}호"
         cur.execute(
             """
             INSERT INTO schedules (dong, room, title, event_date, description)
@@ -806,12 +867,111 @@ def add_repair(
                 rm_disp,
                 f"[보수공사] {title} ({format_won(cost)})",
                 repair_date,
-                f"분류: {category} | 비용: {format_won(cost)} | 내역: {description}",
+                f"분류: {category} | 비용: {format_won(cost)} | 정산: {s_stat} | 내역: {description}",
             ),
         )
     conn.commit()
     conn.close()
     return int(rid)
+
+
+def update_repair_settlement(repair_id: int, new_status: str) -> Optional[Dict[str, Any]]:
+    s_stat = str(new_status or "정산완료").strip()
+    if s_stat not in ("영수증대기", "정산예정", "정산완료"):
+        s_stat = "정산완료"
+    conn = get_db()
+    conn.execute("UPDATE repairs SET settlement_status = ? WHERE id = ?", (s_stat, int(repair_id)))
+    conn.commit()
+    row = conn.execute("SELECT * FROM repairs WHERE id = ?", (int(repair_id),)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def list_common_or_unsettled_repairs() -> List[Dict[str, Any]]:
+    """공용부/전체 수리 또는 미정산(영수증대기·정산예정) 수리 내역을 최신순으로 반환합니다."""
+    conn = get_db()
+    rows = conn.execute(
+        """
+        SELECT * FROM repairs
+        WHERE COALESCE(settlement_status, '정산완료') IN ('영수증대기', '정산예정')
+           OR room IN ('공통', '전체', '공용부')
+           OR dong IN ('공통', '전체')
+        ORDER BY
+            CASE WHEN COALESCE(settlement_status, '정산완료') IN ('영수증대기', '정산예정') THEN 0 ELSE 1 END,
+            repair_date DESC, id DESC
+        """
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def sync_repair_ledger_from_rows(ledger_rows: List[Dict[str, Any]]) -> int:
+    """구글 시트 '수리내역' 탭 행들을 로컬 SQLite repairs 테이블에 안전 병합합니다."""
+    if not ledger_rows:
+        return 0
+    conn = get_db()
+    cur = conn.cursor()
+    existing_lids = {
+        str(r["ledger_id"]).strip(): int(r["id"])
+        for r in cur.execute("SELECT id, ledger_id FROM repairs WHERE COALESCE(ledger_id, '') != ''").fetchall()
+    }
+    existing_sigs = {
+        (str(r["dong"]).strip(), str(r["room"]).strip(), str(r["repair_date"]).strip(), str(r["title"]).strip())
+        for r in cur.execute("SELECT dong, room, repair_date, title FROM repairs").fetchall()
+    }
+    cnt = 0
+    for rr in ledger_rows:
+        lid = str(rr.get("기록ID") or rr.get("ledger_id") or "").strip()
+        target_str = str(rr.get("대상") or "").strip()
+        dong = str(rr.get("동") or rr.get("dong") or "").strip()
+        room = str(rr.get("호수") or rr.get("room") or "").replace("호", "").strip()
+        if not dong or not room:
+            if "공용" in target_str or "전체" in target_str or "공통" in target_str:
+                dong = "A동" if "A동" in target_str else ("B동" if "B동" in target_str else "공통")
+                room = "공용부"
+            else:
+                dong, room = parse_room_label(target_str, dong, room)
+        rdate = str(rr.get("발생일") or rr.get("repair_date") or "").strip()
+        title = str(rr.get("수리항목") or rr.get("title") or "").strip()
+        if not title:
+            continue
+        desc = str(rr.get("상세내용") or rr.get("description") or "").strip()
+        cost = parse_int_safe(rr.get("비용") or rr.get("cost") or 0)
+        s_stat = str(rr.get("정산상태") or rr.get("settlement_status") or "정산완료").strip()
+        if s_stat not in ("영수증대기", "정산예정", "정산완료"):
+            s_stat = "정산완료"
+        note = str(rr.get("비고") or rr.get("note") or "").strip()
+        created = str(rr.get("등록일시") or rr.get("created_at") or "").strip() or datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        if lid and lid in existing_lids:
+            cur.execute(
+                """
+                UPDATE repairs
+                SET dong = ?, room = ?, repair_date = ?, title = ?, description = ?,
+                    cost = ?, settlement_status = ?, note = ?
+                WHERE id = ?
+                """,
+                (dong, room, rdate, title, desc, cost, s_stat, note, existing_lids[lid]),
+            )
+            cnt += 1
+        elif (dong, room, rdate, title) not in existing_sigs:
+            cur.execute(
+                """
+                INSERT INTO repairs (
+                    dong, room, repair_date, category, title, description,
+                    cost, photo_path, receipt_path, created_at,
+                    settlement_status, note, ledger_id
+                ) VALUES (?, ?, ?, '보수공사/수리', ?, ?, ?, '', '', ?, ?, ?, ?)
+                """,
+                (dong, room, rdate, title, desc, cost, created, s_stat, note, lid),
+            )
+            existing_sigs.add((dong, room, rdate, title))
+            if lid:
+                existing_lids[lid] = int(cur.lastrowid)
+            cnt += 1
+    conn.commit()
+    conn.close()
+    return cnt
 
 
 def delete_repair(repair_id: int) -> None:
@@ -868,7 +1028,24 @@ RENEWAL_STATUS_OPTIONS = [
 RENEWAL_TYPE_OPTIONS = [
     "정식재계약",
     "약식문자연장",
+    "카톡진행기록",
 ]
+
+
+def extract_needs_check(rec: Optional[Dict[str, Any]]) -> str:
+    """재계약/카톡 진행 레코드에서 '확인필요' 사항이 있으면 텍스트를 반환합니다."""
+    if not rec:
+        return ""
+    direct = str(rec.get("check_required") or rec.get("확인필요사항") or "").strip()
+    if direct and direct not in ("없음", "-", "해당없음", "X", "x"):
+        return direct
+    sms = str(rec.get("sms_content") or rec.get("약식문자내용") or "")
+    m = re.search(r"\[확인필요\]\s*([^\n]+)", sms)
+    if m:
+        val = m.group(1).strip()
+        if val and val not in ("없음", "-", "해당없음", "X", "x"):
+            return val
+    return ""
 
 
 def _make_renewal_history_id(dong: str, room: str) -> str:
@@ -946,6 +1123,9 @@ def upsert_renewal(rec: Dict[str, Any]) -> Dict[str, Any]:
     rep_stat = str(rec.get("report_status") or rec.get("임대차신고여부") or "미완료").strip()
     if rep_stat not in ("미완료", "완료", "대상아님"):
         rep_stat = "미완료"
+    check_req = str(rec.get("check_required") or rec.get("확인필요사항") or "").strip()
+    if not check_req:
+        check_req = extract_needs_check({"sms_content": sms_content})
 
     conn = get_db()
     conn.execute(
@@ -955,8 +1135,8 @@ def upsert_renewal(rec: Dict[str, Any]) -> Dict[str, Any]:
             prev_expiry_date, new_start_date, new_expiry_date,
             deposit, rent, maintenance_fee, progress_status,
             sms_content, attachment_names, attachment_data,
-            report_status, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            report_status, created_at, check_required
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(history_id) DO UPDATE SET
             dong = excluded.dong,
             room = excluded.room,
@@ -973,14 +1153,15 @@ def upsert_renewal(rec: Dict[str, Any]) -> Dict[str, Any]:
             attachment_names = excluded.attachment_names,
             attachment_data = excluded.attachment_data,
             report_status = excluded.report_status,
-            created_at = excluded.created_at
+            created_at = excluded.created_at,
+            check_required = excluded.check_required
         """,
         (
             history_id, dong, room, tenant_name, contract_type,
             prev_expiry, new_start, new_expiry,
             deposit, rent, maint, progress,
             sms_content, att_names, att_data,
-            rep_stat, created_at,
+            rep_stat, created_at, check_req,
         ),
     )
     conn.commit()
@@ -1042,6 +1223,66 @@ def sync_renewals_from_rows(renewal_rows: List[Dict[str, Any]]) -> int:
 
 
 # ==============================================================================
+# 카톡방 대화 업로드 원본 이력 (kakao_logs) CRUD
+# ==============================================================================
+def list_kakao_logs() -> List[Dict[str, Any]]:
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM kakao_logs ORDER BY uploaded_at DESC, id DESC").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def upsert_kakao_log(rec: Dict[str, Any]) -> Dict[str, Any]:
+    log_id = str(rec.get("log_id") or rec.get("기록ID") or "").strip()
+    if not log_id:
+        log_id = f"KK-{datetime.datetime.now().strftime('%Y%m%d%H%M%S%f')[:17]}"
+    uploaded_at = str(rec.get("uploaded_at") or rec.get("업로드일시") or "").strip()
+    if not uploaded_at:
+        uploaded_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    file_names = str(rec.get("file_names") or rec.get("파일명") or "").strip()
+    summary_text = str(rec.get("summary_text") or rec.get("요약내용") or "").strip()
+    unit_count = parse_int_safe(rec.get("unit_count") if "unit_count" in rec else rec.get("호실연계건수", 0))
+    repair_count = parse_int_safe(rec.get("repair_count") if "repair_count" in rec else rec.get("수리연계건수", 0))
+    general_notes = str(rec.get("general_notes") or rec.get("공통메모") or "").strip()
+    raw_excerpt = str(rec.get("raw_excerpt") or rec.get("원문발췌") or "").strip()[:3000]
+
+    conn = get_db()
+    conn.execute(
+        """
+        INSERT INTO kakao_logs (
+            log_id, uploaded_at, file_names, summary_text,
+            unit_count, repair_count, general_notes, raw_excerpt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(log_id) DO UPDATE SET
+            uploaded_at = excluded.uploaded_at,
+            file_names = excluded.file_names,
+            summary_text = excluded.summary_text,
+            unit_count = excluded.unit_count,
+            repair_count = excluded.repair_count,
+            general_notes = excluded.general_notes,
+            raw_excerpt = excluded.raw_excerpt
+        """,
+        (log_id, uploaded_at, file_names, summary_text, unit_count, repair_count, general_notes, raw_excerpt),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM kakao_logs WHERE log_id = ?", (log_id,)).fetchone()
+    conn.close()
+    return dict(row) if row else {}
+
+
+def sync_kakao_logs_from_rows(log_rows: List[Dict[str, Any]]) -> int:
+    if not log_rows:
+        return 0
+    cnt = 0
+    for lr in log_rows:
+        if not (lr.get("기록ID") or lr.get("log_id") or lr.get("요약내용") or lr.get("summary_text")):
+            continue
+        upsert_kakao_log(lr)
+        cnt += 1
+    return cnt
+
+
+# ==============================================================================
 # 전체 테이블 스냅샷 / 복원 (구글 시트 & CSV 백업용)
 # ==============================================================================
 def get_all_payments() -> List[Dict[str, Any]]:
@@ -1094,6 +1335,8 @@ def restore_contracts_and_optional_tables(
     monthly_matrix_rows: Optional[List[Dict[str, Any]]] = None,
     matrix_year: Optional[int] = None,
     renewals_rows: Optional[List[Dict[str, Any]]] = None,
+    repair_ledger_rows: Optional[List[Dict[str, Any]]] = None,
+    kakao_logs_rows: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, int]:
     """CSV 또는 구글 시트에서 가져온 데이터를 기존 DB에 안전하게 병합/복원합니다."""
     create_db_safety_snapshot()
@@ -1387,12 +1630,15 @@ def restore_contracts_and_optional_tables(
     conn.close()
 
     renewals_synced = sync_renewals_from_rows(renewals_rows or [])
+    repair_ledger_synced = sync_repair_ledger_from_rows(repair_ledger_rows or [])
+    kakao_logs_synced = sync_kakao_logs_from_rows(kakao_logs_rows or [])
 
     return {
         "updated": updated,
         "inserted": inserted,
         "payments_synced": payments_synced,
-        "repairs_synced": repairs_synced,
+        "repairs_synced": repairs_synced + repair_ledger_synced,
         "schedules_synced": schedules_synced,
         "renewals_synced": renewals_synced,
+        "kakao_logs_synced": kakao_logs_synced,
     }
