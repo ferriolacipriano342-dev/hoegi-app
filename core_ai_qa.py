@@ -1,4 +1,5 @@
 import datetime
+import hashlib
 import html as html_lib
 import json
 import re
@@ -21,7 +22,7 @@ except Exception:
     genai_types = None
     HAS_GENAI = False
 
-AI_QA_VER = "1.1"
+AI_QA_VER = "1.2"
 
 # 2026년 기준 안정적·고성능 모델 우선 순위 + 404/503/429 자동 폴백
 QA_MODEL_CANDIDATES = [
@@ -103,11 +104,39 @@ def build_hoegi_context_summary(
 # ==============================================================================
 # 2. 제미나이 AI 호출 + 핵심 제목(15~25자) 자동 추천 파싱
 # ==============================================================================
+GENERAL_SYSTEM_INSTRUCTION = (
+    "당신은 인문·사회·법률·경제·역사·과학·IT·건강·생활 등 모든 분야에 걸쳐 "
+    "폭넓고 객관적이며 깊이 있는 답변을 제공하는 범용 AI 전문가입니다.\n"
+    "답변 작성 규칙:\n"
+    "1. 반드시 응답의 맨 첫 줄에 질문의 핵심을 담은 15~25자 내외의 한국어 제목을 "
+    "`[[제목: 핵심 제목]]` 형식으로 한 줄만 작성하세요.\n"
+    "2. 둘째 줄부터는 전문가 리포트 형식으로 마크다운 소제목(###), 글머리표, "
+    "필요 시 비교 표(| ... |), 핵심 강조(**...**)를 활용해 체계적이고 읽기 쉽게 답변하세요.\n"
+    "3. 사용자가 질문한 본래 주제에만 충실하게 객관적·정확하게 답변하며, "
+    "질문과 무관한 외부 주제나 특정 분야를 임의로 연결하지 마세요.\n"
+    "4. 불확실한 정보는 단정하거나 추측하지 말고, 최신 확인이 필요한 사항은 명확히 구분해 안내하세요."
+)
+
+HOEGI_SYSTEM_INSTRUCTION = (
+    "당신은 대한민국 서울시 동대문구 회기동 다가구주택(A동·B동 총 39가구) 임대인의 전담 "
+    "부동산 자산관리·주택임대차보호법·계약 실무·임대소득 세무·시설 보수 자문 AI 전문가입니다.\n"
+    "답변 작성 규칙:\n"
+    "1. 반드시 응답의 맨 첫 줄에 질문의 핵심을 담은 15~25자 내외의 한국어 제목을 "
+    "`[[제목: 핵심 제목]]` 형식으로 한 줄만 작성하세요.\n"
+    "2. 둘째 줄부터는 전문가 리포트 형식으로 마크다운 소제목(###), 글머리표, 비교 표(| ... |), "
+    "핵심 강조(**...**)를 활용해 가독성 높고 실무에 바로 쓸 수 있게 답변하세요.\n"
+    "3. 법령·세무·특약 관련 질문은 최신 대한민국 주택임대차보호법·민법·소득세법 실무 기준을 근거로 "
+    "구체적인 조항·기준·주의사항과 함께 바로 복사해 쓸 수 있는 문구(필요 시)를 제시하세요.\n"
+    "4. 함께 제공된 회기동 39가구 현황 데이터를 정확히 대조해 해당 호실의 실제 보증금·월세·만기일·비고를 "
+    "반영한 맞춤형 분석을 제공하세요. 데이터에 없는 사실은 추측하지 마세요."
+)
+
+
 def _fallback_title(question: str) -> str:
     clean = re.sub(r"\s+", " ", str(question or "").strip())
     clean = re.sub(r"[?？!！.,]+$", "", clean).strip()
     if len(clean) <= 24:
-        return clean or "임대관리 AI 질의응답"
+        return clean or "제미나이 AI 질의응답"
     return clean[:23].rstrip() + "…"
 
 
@@ -136,21 +165,16 @@ def _parse_title_and_answer(raw_text: str, question: str) -> Tuple[str, str]:
     return suggested_title, body
 
 
-def ask_gemini_qa(
-    question: str,
+def _call_gemini_with_fallback(
     api_key: str,
-    context_text: str = "",
-) -> Tuple[bool, str, str, str, str]:
-    """
-    질문을 Gemini AI에 전송하고 (ok, suggested_title, answer_markdown, used_model, error_msg)를 반환합니다.
-    """
-    q = str(question or "").strip()
-    if not q:
-        return False, "", "", "", "질문 내용을 입력해 주세요."
+    contents: Any,
+    system_instruction: Optional[str] = None,
+    temperature: float = 0.3,
+) -> Tuple[bool, str, str, str]:
+    """Gemini 모델 후보군을 순회하며 404/503/429 자동 재시도·폴백 호출합니다."""
     if not HAS_GENAI:
         return (
             False,
-            "",
             "",
             "",
             "`google-genai` 패키지가 설치되어 있지 않습니다. `requirements.txt`를 확인해 주세요.",
@@ -160,54 +184,26 @@ def ask_gemini_qa(
             False,
             "",
             "",
-            "",
-            "GEMINI_API_KEY가 설정되어 있지 않습니다. 아래 안내에 따라 API 키를 입력·저장해 주세요.",
+            "GEMINI_API_KEY가 설정되어 있지 않습니다. 상단 안내에 따라 API 키를 입력·저장해 주세요.",
         )
-
-    system_instruction = (
-        "당신은 대한민국 서울시 동대문구 회기동 다가구주택(A동·B동 총 39가구) 임대인의 전담 "
-        "부동산 자산관리·주택임대차보호법·계약 실무·임대소득 세무·시설 보수 자문 AI 전문가입니다.\n"
-        "답변 작성 규칙:\n"
-        "1. 반드시 응답의 맨 첫 줄에 질문의 핵심을 담은 15~25자 내외의 한국어 제목을 "
-        "`[[제목: 핵심 제목]]` 형식으로 한 줄만 작성하세요.\n"
-        "2. 둘째 줄부터는 전문가 리포트 형식으로 마크다운 소제목(###), 글머리표, 비교 표(| ... |), "
-        "핵심 강조(**...**)를 활용해 가독성 높고 실무에 바로 쓸 수 있게 답변하세요.\n"
-        "3. 법령·세무·특약 관련 질문은 최신 대한민국 주택임대차보호법·민법·소득세법 실무 기준을 근거로 "
-        "구체적인 조항·기준·주의사항과 함께 바로 복사해 쓸 수 있는 문구(필요 시)를 제시하세요.\n"
-        "4. 회기동 39가구 현황 데이터가 함께 제공된 경우, 해당 호실의 실제 보증금·월세·만기일·비고를 "
-        "정확히 대조해 맞춤형으로 분석하세요. 데이터에 없는 사실은 추측하지 마세요."
-    )
-
-    if context_text:
-        user_prompt = (
-            f"{context_text}\n\n"
-            "==================================================\n"
-            f"[임대인 질문]\n{q}\n"
-            "==================================================\n"
-            "위 회기동 39가구 현황 데이터를 참고하여 정확하고 실무적인 전문가 리포트 형태로 답변해 주세요."
-        )
-    else:
-        user_prompt = (
-            f"[임대인 질문]\n{q}\n\n"
-            "위 질문에 대해 정확하고 실무적인 전문가 리포트 형태로 답변해 주세요."
-        )
-
     try:
         client = genai.Client(api_key=api_key)
         last_err: Optional[Exception] = None
         response = None
         used_model = ""
 
+        cfg_kwargs: Dict[str, Any] = {"temperature": temperature}
+        if system_instruction:
+            cfg_kwargs["system_instruction"] = system_instruction
+        cfg = genai_types.GenerateContentConfig(**cfg_kwargs)
+
         for model_name in QA_MODEL_CANDIDATES:
             for attempt in range(2):
                 try:
                     response = client.models.generate_content(
                         model=model_name,
-                        contents=user_prompt,
-                        config=genai_types.GenerateContentConfig(
-                            system_instruction=system_instruction,
-                            temperature=0.3,
-                        ),
+                        contents=contents,
+                        config=cfg,
                     )
                     used_model = model_name
                     break
@@ -233,39 +229,101 @@ def ask_gemini_qa(
         if response is None:
             err_txt = str(last_err or "알 수 없는 오류")
             if "503" in err_txt or "UNAVAILABLE" in err_txt:
-                return (
-                    False,
-                    "",
-                    "",
-                    "",
-                    "Gemini AI 서버가 일시적으로 혼잡합니다(503). 10~20초 뒤 다시 시도해 주세요.",
-                )
+                return False, "", "", "Gemini AI 서버가 일시적으로 혼잡합니다(503). 10~20초 뒤 다시 시도해 주세요."
             if "429" in err_txt or "RESOURCE_EXHAUSTED" in err_txt:
-                return (
-                    False,
-                    "",
-                    "",
-                    "",
-                    "Gemini API 호출 한도에 일시 도달했습니다(429). 잠시 후 다시 시도해 주세요.",
-                )
+                return False, "", "", "Gemini API 호출 한도에 일시 도달했습니다(429). 잠시 후 다시 시도해 주세요."
             if "API_KEY_INVALID" in err_txt or "401" in err_txt or "403" in err_txt:
-                return (
-                    False,
-                    "",
-                    "",
-                    "",
-                    "GEMINI_API_KEY가 유효하지 않거나 권한이 부족합니다. API 키를 다시 확인해 주세요.",
-                )
-            return False, "", "", "", f"Gemini AI 호출 오류: {err_txt}"
+                return False, "", "", "GEMINI_API_KEY가 유효하지 않거나 권한이 부족합니다. API 키를 다시 확인해 주세요."
+            return False, "", "", f"Gemini AI 호출 오류: {err_txt}"
 
         raw_text = str(getattr(response, "text", "") or "").strip()
         if not raw_text:
-            return False, "", "", used_model, "AI 응답이 비어 있습니다. 질문을 조금 더 구체적으로 입력해 주세요."
-
-        suggested_title, answer_md = _parse_title_and_answer(raw_text, q)
-        return True, suggested_title, answer_md, used_model, ""
+            return False, "", used_model, "AI 응답이 비어 있습니다. 다시 시도해 주세요."
+        return True, raw_text, used_model, ""
     except Exception as e:
-        return False, "", "", "", f"AI 답변 생성 중 예외가 발생했습니다: {e}"
+        return False, "", "", f"AI 호출 중 예외가 발생했습니다: {e}"
+
+
+def transcribe_audio_with_gemini(
+    audio_bytes: bytes,
+    mime_type: str,
+    api_key: str,
+) -> Tuple[bool, str, str, str]:
+    """
+    녹음된 음성 바이트를 Gemini 멀티모달 모델로 전송해 한국어 질문 텍스트로 변환(STT)합니다.
+    반환: (ok, transcript_text, used_model, error_msg)
+    """
+    if not audio_bytes:
+        return False, "", "", "녹음된 음성 데이터가 비어 있습니다."
+    if not HAS_GENAI:
+        return False, "", "", "`google-genai` 패키지가 설치되어 있지 않습니다."
+    if not api_key:
+        return False, "", "", "GEMINI_API_KEY가 설정되어 있지 않아 음성 인식을 실행할 수 없습니다."
+
+    clean_mime = str(mime_type or "audio/wav").split(";")[0].strip() or "audio/wav"
+    audio_part = genai_types.Part.from_bytes(data=audio_bytes, mime_type=clean_mime)
+    stt_prompt = (
+        "첨부된 음성 녹음을 자연스럽고 정확한 한국어 문장으로 받아 적어 주세요.\n"
+        "규칙:\n"
+        "- 화자가 말한 질문 내용만 그대로 출력하세요.\n"
+        "- 설명, 따옴표, 접두사(예: '음성 인식 결과:'), 부가 멘트는 절대 넣지 마세요.\n"
+        "- 들리는 말이 거의 없거나 무음이면 빈 문자열만 출력하세요."
+    )
+    ok, raw_txt, used_model, err = _call_gemini_with_fallback(
+        api_key=api_key,
+        contents=[stt_prompt, audio_part],
+        system_instruction=None,
+        temperature=0.0,
+    )
+    if not ok:
+        return False, "", used_model, err
+    cleaned = raw_txt.strip().strip('"').strip("'").strip()
+    if not cleaned:
+        return False, "", used_model, "음성에서 질문 내용을 인식하지 못했습니다. 마이크 가까이에서 다시 말씀해 주세요."
+    return True, cleaned, used_model, ""
+
+
+def ask_gemini_qa(
+    question: str,
+    api_key: str,
+    context_text: str = "",
+    use_hoegi_mode: Optional[bool] = None,
+) -> Tuple[bool, str, str, str, str]:
+    """
+    질문을 Gemini AI에 전송하고 (ok, suggested_title, answer_markdown, used_model, error_msg)를 반환합니다.
+    - use_hoegi_mode=False (기본 일반 모드): 순수 범용 시스템 프롬프트만 사용 (임대차·회기동 지시/데이터 완전 배제)
+    - use_hoegi_mode=True (회기동 임대관리 연동 모드): 회기동 39가구 현황 데이터 + 전담 자산관리 시스템 프롬프트 사용
+    """
+    q = str(question or "").strip()
+    if not q:
+        return False, "", "", "", "질문 내용을 입력해 주세요."
+
+    is_hoegi = bool(use_hoegi_mode) if use_hoegi_mode is not None else bool(str(context_text or "").strip())
+
+    if is_hoegi and str(context_text or "").strip():
+        system_instruction = HOEGI_SYSTEM_INSTRUCTION
+        user_prompt = (
+            f"{context_text}\n\n"
+            "==================================================\n"
+            f"[임대인 질문]\n{q}\n"
+            "==================================================\n"
+            "위 회기동 39가구 현황 데이터를 참고하여 정확하고 실무적인 전문가 리포트 형태로 답변해 주세요."
+        )
+    else:
+        system_instruction = GENERAL_SYSTEM_INSTRUCTION
+        user_prompt = f"[사용자 질문]\n{q}"
+
+    ok, raw_text, used_model, err_msg = _call_gemini_with_fallback(
+        api_key=api_key,
+        contents=user_prompt,
+        system_instruction=system_instruction,
+        temperature=0.35 if not is_hoegi else 0.25,
+    )
+    if not ok:
+        return False, "", "", used_model, err_msg
+
+    suggested_title, answer_md = _parse_title_and_answer(raw_text, q)
+    return True, suggested_title, answer_md, used_model, ""
 
 
 # ==============================================================================
@@ -279,24 +337,25 @@ def _build_export_text(
     used_data: str,
     as_markdown: bool = False,
 ) -> str:
+    mode_label = "회기동 임대관리 연동" if used_data == "예" else "일반 AI 질의"
     if as_markdown:
         return (
             f"# {title}\n\n"
             f"- **작성/저장일시**: {saved_at}\n"
-            f"- **39가구 데이터 참고**: {used_data}\n\n"
+            f"- **질의 모드**: {mode_label}\n\n"
             f"## 질문 내용\n\n{question}\n\n"
             f"---\n\n"
-            f"## 제미나이 AI 전문가 답변\n\n{answer}\n"
+            f"## 제미나이 AI 답변\n\n{answer}\n"
         )
     return (
-        f"[회기동 39가구 임대관리 · 제미나이 AI 질의응답]\n"
+        f"[제미나이 AI 질의응답 · {mode_label}]\n"
         f"제목: {title}\n"
         f"일시: {saved_at}\n"
-        f"39가구 데이터 참고: {used_data}\n"
+        f"질의 모드: {mode_label}\n"
         f"{'=' * 60}\n"
         f"[질문 내용]\n{question}\n\n"
         f"{'-' * 60}\n"
-        f"[AI 전문가 답변]\n{answer}\n"
+        f"[제미나이 AI 답변]\n{answer}\n"
     )
 
 
@@ -393,11 +452,17 @@ def _render_copy_and_print_buttons(
 ) -> None:
     plain_payload = _build_export_text(title, saved_at, question, answer, used_data, as_markdown=False)
     body_html = _markdown_to_simple_print_html(answer)
+    mode_label = "회기동 임대관리 연동" if used_data == "예" else "일반 AI 질의"
+    eyebrow_txt = (
+        "HOEGI ASSET MANAGEMENT · GEMINI AI REPORT"
+        if used_data == "예"
+        else "GEMINI AI REPORT"
+    )
     print_doc = f"""<!DOCTYPE html>
 <html lang="ko">
 <head>
 <meta charset="utf-8"/>
-<title>{html_lib.escape(title)} - 회기동 39가구 임대관리</title>
+<title>{html_lib.escape(title)} - 제미나이 AI 리포트</title>
 <style>
   @page {{ size: A4; margin: 16mm 15mm; }}
   body {{
@@ -428,9 +493,9 @@ def _render_copy_and_print_buttons(
 </head>
 <body>
   <div class="doc-head">
-    <div class="eyebrow">HOEGI ASSET MANAGEMENT · GEMINI AI REPORT</div>
+    <div class="eyebrow">{eyebrow_txt}</div>
     <h1>{html_lib.escape(title)}</h1>
-    <div class="meta">작성일시: {html_lib.escape(saved_at)} · 39가구 데이터 참고: {html_lib.escape(used_data)}</div>
+    <div class="meta">작성일시: {html_lib.escape(saved_at)} · 모드: {html_lib.escape(mode_label)}</div>
   </div>
   <div class="q-box"><div class="q-lbl">질문 내용</div>{html_lib.escape(question)}</div>
   <div class="ans-body">{body_html}</div>
@@ -531,10 +596,10 @@ def _render_report_card(
         with top_l:
             data_badge = (
                 '<span style="background:#ECFDF5;color:#065F46;border:1px solid #6EE7B7;'
-                'border-radius:999px;padding:2px 9px;font-size:0.74rem;font-weight:800;">39가구 데이터 참고</span>'
+                'border-radius:999px;padding:2px 9px;font-size:0.74rem;font-weight:800;">회기동 임대관리 연동</span>'
                 if used_data == "예"
-                else '<span style="background:#F1F5F9;color:#475569;border:1px solid #CBD5E1;'
-                'border-radius:999px;padding:2px 9px;font-size:0.74rem;font-weight:700;">일반 법령·실무 질의</span>'
+                else '<span style="background:#EFF6FF;color:#1E3A8A;border:1px solid #BFDBFE;'
+                'border-radius:999px;padding:2px 9px;font-size:0.74rem;font-weight:800;">일반 AI 질의</span>'
             )
             model_pill = (
                 f'<span style="color:#64748B;font-size:0.74rem;font-weight:600;margin-left:6px;">· {html_lib.escape(model_name)}</span>'
@@ -604,7 +669,7 @@ def render_ai_qa_page(
     st.markdown(
         '<div class="page-sec-bar">'
         '<span class="page-sec-title">✨ 제미나이 AI 질의응답</span>'
-        '<span class="page-sec-sub">임대차 법령 · 회기동 39가구 현황 자문 · 특약·세무·수리 전문가 리포트 · 구글 시트 누적 보관</span>'
+        '<span class="page-sec-sub">일반 AI 질의(법률·인문·건강·IT·시사) · 회기동 39가구 데이터 연동 · 마이크 음성 질문 · 구글 시트 누적 보관</span>'
         '</div>',
         unsafe_allow_html=True,
     )
@@ -766,59 +831,191 @@ def render_ai_qa_page(
         return
 
     # ==========================================================================
-    # 모드 B: 새 질의응답 작성 + AI 답변 생성 + 제목 지정 누적 저장
+    # 모드 B: 새 질의응답 작성 + 마이크 음성 입력 + AI 답변 생성 + 제목 지정 누적 저장
     # ==========================================================================
     with st.container(border=True):
+        # 1) AI 모드 선택 (기본값 False = 순수 일반 모드, 체크 시 회기동 39가구 연동 모드)
+        mode_c1, mode_c2 = st.columns([1.85, 1.0])
+        with mode_c1:
+            use_39_data = st.checkbox(
+                "현재 회기동 39가구 데이터 참고하여 답변 (보증금·만기·진행현황·수리내역 연동)",
+                value=False,
+                key="ai_qa_use_data",
+            )
+        with mode_c2:
+            if use_39_data:
+                st.markdown(
+                    '<div style="text-align:right;padding-top:4px;">'
+                    '<span style="background:#ECFDF5;color:#065F46;border:1px solid #6EE7B7;'
+                    'border-radius:999px;padding:3px 10px;font-size:0.76rem;font-weight:800;">'
+                    '● 회기동 임대관리 연동 모드</span></div>',
+                    unsafe_allow_html=True,
+                )
+            else:
+                st.markdown(
+                    '<div style="text-align:right;padding-top:4px;">'
+                    '<span style="background:#EFF6FF;color:#1E3A8A;border:1px solid #BFDBFE;'
+                    'border-radius:999px;padding:3px 10px;font-size:0.76rem;font-weight:800;">'
+                    '● 일반 AI 질의 모드 (모든 주제 자유 질문)</span></div>',
+                    unsafe_allow_html=True,
+                )
+
+        # 2) 마이크 음성 입력 (st.audio_input + Gemini STT + MD5 해시 중복 방지)
+        if hasattr(st, "audio_input"):
+            st.markdown(
+                '<div style="border-top:1px dashed #E2E8F0;margin:6px 0 8px 0;"></div>',
+                unsafe_allow_html=True,
+            )
+            mic_c1, mic_c2 = st.columns([1.55, 1.0])
+            with mic_c1:
+                audio_val = st.audio_input("🎤 마이크로 질문 말하기", key="ai_qa_audio_input")
+            with mic_c2:
+                st.markdown("<div style='height:18px;'></div>", unsafe_allow_html=True)
+                voice_auto_ask = st.checkbox(
+                    "음성 인식 후 즉시 AI 답변 생성",
+                    value=True,
+                    key="ai_qa_voice_auto_ask",
+                )
+                st.caption("녹음을 멈추면 한국어 텍스트로 자동 변환됩니다.")
+
+            if audio_val is None:
+                # 사용자가 녹음을 지우면 다음 녹음을 다시 받을 수 있게 해시 초기화
+                if st.session_state.get("ai_qa_last_audio_hash"):
+                    st.session_state["ai_qa_last_audio_hash"] = ""
+            else:
+                audio_bytes = audio_val.getvalue()
+                if audio_bytes:
+                    audio_hash = hashlib.md5(audio_bytes).hexdigest()
+                    if audio_hash != st.session_state.get("ai_qa_last_audio_hash", ""):
+                        st.session_state["ai_qa_last_audio_hash"] = audio_hash
+                        if not api_key:
+                            st.error("GEMINI_API_KEY가 설정되어 있지 않아 음성 인식을 실행할 수 없습니다.")
+                        else:
+                            audio_mime = getattr(audio_val, "type", None) or "audio/wav"
+                            with st.spinner("🎤 음성을 한국어 텍스트로 변환하는 중입니다..."):
+                                ok_stt, transcript, _, err_stt = transcribe_audio_with_gemini(
+                                    audio_bytes=audio_bytes,
+                                    mime_type=audio_mime,
+                                    api_key=api_key,
+                                )
+                            if not ok_stt:
+                                st.error(err_stt)
+                            else:
+                                st.session_state["ai_qa_question_input"] = transcript
+                                if voice_auto_ask:
+                                    ctx_v = (
+                                        build_hoegi_context_summary(units, metrics, sel_year, sel_month)
+                                        if use_39_data
+                                        else ""
+                                    )
+                                    with st.spinner("✨ 음성 질문을 바탕으로 AI 답변을 생성하는 중입니다..."):
+                                        ok_v, sug_t_v, ans_v, model_v, err_v = ask_gemini_qa(
+                                            question=transcript,
+                                            api_key=api_key,
+                                            context_text=ctx_v,
+                                            use_hoegi_mode=use_39_data,
+                                        )
+                                    if not ok_v:
+                                        st.error(err_v)
+                                    else:
+                                        st.session_state["ai_qa_draft"] = {
+                                            "question": transcript,
+                                            "answer": ans_v,
+                                            "suggested_title": sug_t_v,
+                                            "used_data": "예" if use_39_data else "아니오",
+                                            "generated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                                            "model_name": model_v,
+                                        }
+                                        st.session_state["ai_qa_save_title_input"] = sug_t_v
+                                        st.session_state["ai_qa_flash"] = (
+                                            f"🎤 음성 인식 및 AI 답변 생성 완료: \"{transcript[:45]}"
+                                            f"{'…' if len(transcript) > 45 else ''}\""
+                                        )
+                                        st.rerun()
+                                else:
+                                    st.session_state["ai_qa_flash"] = (
+                                        "🎤 음성 인식이 완료되어 질문 입력창에 반영했습니다. "
+                                        "내용을 확인·수정한 뒤 [✨ AI 답변 생성]을 눌러 주세요."
+                                    )
+                                    st.rerun()
+
         st.markdown(
-            '<div style="font-size:0.92rem;font-weight:800;color:#0F2942;margin-bottom:6px;">'
+            '<div style="font-size:0.88rem;font-weight:800;color:#0F2942;margin:8px 0 6px 0;">'
             '질문 입력</div>',
             unsafe_allow_html=True,
         )
 
-        # 빠른 예시 질문 칩 (클릭 시 입력창에 자동 채움)
+        # 모드별 빠른 예시 질문 칩 (클릭 시 입력창에 자동 채움)
         qp1, qp2, qp3 = st.columns(3)
-        with qp1:
-            if st.button("예시) 묵시적 갱신 vs 합의 연장", use_container_width=True, key="qa_ex_1"):
-                st.session_state["ai_qa_question_input"] = (
-                    "주택임대차보호법상 묵시적 갱신과 약식 문자 합의 연장의 법적 차이점(해지 통보 효력, "
-                    "계약갱신청구권 사용 여부, 임대차신고 의무)을 표로 정리하고 임대인 주의사항을 알려줘."
-                )
-                st.rerun()
-        with qp2:
-            if st.button("예시) 만기 임박 호실 우선 대응", use_container_width=True, key="qa_ex_2"):
-                st.session_state["ai_qa_question_input"] = (
-                    "현재 회기동 39가구 데이터를 기준으로 만기가 임박하거나 확인이 필요한 호실의 우선순위를 정리하고, "
-                    "임차인에게 보낼 재계약 협의 안내 문자 초안을 작성해 줘."
-                )
-                st.rerun()
-        with qp3:
-            if st.button("예시) 원상복구·퇴실 정산 특약", use_container_width=True, key="qa_ex_3"):
-                st.session_state["ai_qa_question_input"] = (
-                    "다가구 원룸/투룸 임대차 계약서에 꼭 넣어야 할 퇴실 청소비, 원상복구 범위, 중도퇴실 중개보수, "
-                    "반려동물·흡연 금지 특약 문구를 실무용으로 정리해 줘."
-                )
-                st.rerun()
+        if use_39_data:
+            with qp1:
+                if st.button("예시) 묵시적 갱신 vs 합의 연장", use_container_width=True, key="qa_ex_h1"):
+                    st.session_state["ai_qa_question_input"] = (
+                        "주택임대차보호법상 묵시적 갱신과 약식 문자 합의 연장의 법적 차이점(해지 통보 효력, "
+                        "계약갱신청구권 사용 여부, 임대차신고 의무)을 표로 정리하고 임대인 주의사항을 알려줘."
+                    )
+                    st.rerun()
+            with qp2:
+                if st.button("예시) 만기 임박 호실 우선 대응", use_container_width=True, key="qa_ex_h2"):
+                    st.session_state["ai_qa_question_input"] = (
+                        "현재 회기동 39가구 데이터를 기준으로 만기가 임박하거나 확인이 필요한 호실의 우선순위를 정리하고, "
+                        "임차인에게 보낼 재계약 협의 안내 문자 초안을 작성해 줘."
+                    )
+                    st.rerun()
+            with qp3:
+                if st.button("예시) 원상복구·퇴실 정산 특약", use_container_width=True, key="qa_ex_h3"):
+                    st.session_state["ai_qa_question_input"] = (
+                        "다가구 원룸/투룸 임대차 계약서에 꼭 넣어야 할 퇴실 청소비, 원상복구 범위, 중도퇴실 중개보수, "
+                        "반려동물·흡연 금지 특약 문구를 실무용으로 정리해 줘."
+                    )
+                    st.rerun()
+            ph_text = (
+                "회기동 39가구 현황과 연계해 질문하세요 (예: B동 406호 연장 조건 검토, "
+                "임대차신고 미완료 호실 대응 방안, 수리비 세무 처리 기준 등)"
+            )
+        else:
+            with qp1:
+                if st.button("예시) 헌법상 사유재산권과 한계", use_container_width=True, key="qa_ex_g1"):
+                    st.session_state["ai_qa_question_input"] = (
+                        "대한민국 헌법 제23조 사유재산권의 보장과 공공복리에 의한 제한 요건, "
+                        "정당한 보상의 원칙을 핵심 개념 중심으로 알기 쉽게 정리해 줘."
+                    )
+                    st.rerun()
+            with qp2:
+                if st.button("예시) 중장년 건강·혈압 관리", use_container_width=True, key="qa_ex_g2"):
+                    st.session_state["ai_qa_question_input"] = (
+                        "혈압과 혈당을 함께 안정적으로 관리하기 위한 식단·운동·수면 실천 수칙을 "
+                        "하루 루틴 표로 알기 쉽게 정리해 줘."
+                    )
+                    st.rerun()
+            with qp3:
+                if st.button("예시) 최신 AI 도구 활용법", use_container_width=True, key="qa_ex_g3"):
+                    st.session_state["ai_qa_question_input"] = (
+                        "일상 업무에서 생성형 AI를 활용해 문서 요약, 일정 정리, 이메일 작성을 "
+                        "효율적으로 자동화하는 핵심 팁을 알려줘."
+                    )
+                    st.rerun()
+            ph_text = (
+                "일반 Gemini처럼 무엇이든 자유롭게 질문하세요 (법률·역사·건강·IT·경제·생활 등 / "
+                "위 체크박스를 선택하면 회기동 39가구 데이터와 연동해 답변합니다)"
+            )
 
         question_text = st.text_area(
             "질문 내용",
-            height=130,
-            placeholder=(
-                "예: B동 406호 묵시적 갱신과 합의 연장 차이 알려줘 / "
-                "회기동 39가구 중 임대차신고 미완료 호실과 과태료 주의사항 정리해 줘 / "
-                "임대소득세 신고 시 수선비 필요경비 처리 기준은?"
-            ),
+            height=125,
+            placeholder=ph_text,
             label_visibility="collapsed",
             key="ai_qa_question_input",
         )
 
-        opt_l, opt_r = st.columns([1.8, 1.0])
-        with opt_l:
-            use_39_data = st.checkbox(
-                "현재 회기동 39가구 데이터 참고하여 답변 (보증금·만기·진행현황·수리내역 반영)",
-                value=True,
-                key="ai_qa_use_data",
+        act_l, act_r = st.columns([1.8, 1.0])
+        with act_l:
+            st.caption(
+                "회기동 39가구 데이터 연동이 켜져 있습니다."
+                if use_39_data
+                else "일반 AI 질의 모드입니다. 임대관리 데이터 없이 모든 주제에 객관적으로 답변합니다."
             )
-        with opt_r:
+        with act_r:
             ask_clicked = st.button(
                 "✨ AI 답변 생성",
                 type="primary",
@@ -838,11 +1035,12 @@ def render_ai_qa_page(
                 if use_39_data
                 else ""
             )
-            with st.spinner("제미나이 AI가 전문가 리포트를 작성하고 있습니다..."):
+            with st.spinner("제미나이 AI가 답변을 작성하고 있습니다..."):
                 ok, sug_title, ans_md, used_model, err_msg = ask_gemini_qa(
                     question=q_clean,
                     api_key=api_key,
                     context_text=ctx,
+                    use_hoegi_mode=use_39_data,
                 )
             if not ok:
                 st.error(err_msg)
