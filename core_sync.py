@@ -9,7 +9,16 @@ import requests
 
 import core_db as db
 
-SYNC_VER = "8.0"
+SYNC_VER = "9.0"
+
+AI_QA_HEADERS = [
+    "저장ID",
+    "저장일시",
+    "제목",
+    "질문내용",
+    "AI답변",
+    "데이터참고여부",
+]
 
 RENEWAL_HEADERS = [
     "이력ID",
@@ -175,6 +184,7 @@ const SHEET_BROKERS   = "중개업소";
 const SHEET_RENEWALS  = "재계약이력";
 const SHEET_REPAIR_LEDGER = "수리내역";
 const SHEET_KAKAO_LOGS    = "카톡대화기록";
+const SHEET_AI_QA         = "AI질의응답";
 const RENEWAL_HEADERS = [
   "이력ID", "동", "호수", "임차인명", "계약유형(정식재계약/약식문자연장)",
   "이전만기일", "새시작일", "새만기일", "보증금", "월세", "관리비",
@@ -187,6 +197,9 @@ const REPAIR_LEDGER_HEADERS = [
 const KAKAO_LOG_HEADERS = [
   "기록ID", "업로드일시", "파일명", "요약내용", "호실연계건수",
   "수리연계건수", "공통메모", "원문발췌"
+];
+const AI_QA_HEADERS = [
+  "저장ID", "저장일시", "제목", "질문내용", "AI답변", "데이터참고여부"
 ];
 
 function jsonOut(obj) {
@@ -646,6 +659,24 @@ function upsertRowsByKey(ss, sheetName, defaultHeaders, keyColName, items, numCo
   return saved;
 }
 
+function deleteRowByKey(ss, sheetName, keyColName, keyVal) {
+  const sh = ss.getSheetByName(sheetName);
+  if (!sh || !keyVal) return 0;
+  const lastRow = sh.getLastRow();
+  if (lastRow < 2) return 0;
+  const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(h => String(h || "").trim());
+  const idCol = headers.indexOf(keyColName);
+  if (idCol < 0) return 0;
+  const vals = sh.getRange(2, idCol + 1, lastRow - 1, 1).getValues();
+  for (let i = vals.length - 1; i >= 0; i--) {
+    if (String(vals[i][0] || "").trim() === String(keyVal).trim()) {
+      sh.deleteRow(i + 2);
+      return 1;
+    }
+  }
+  return 0;
+}
+
 function doGet(e) {
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -695,10 +726,22 @@ function doGet(e) {
       });
     }
 
+    if (action === "ai_qa") {
+      ensureSimpleLedgerSheet(ss, SHEET_AI_QA, AI_QA_HEADERS);
+      const qaOnly = readSheetObjects(ss, SHEET_AI_QA);
+      return jsonOut({
+        ok: true,
+        spreadsheetName: ss.getName(),
+        syncedAt: nowStr,
+        ai_qa: qaOnly
+      });
+    }
+
     ensureBrokersSheet(ss);
     ensureRenewalsSheet(ss);
     ensureSimpleLedgerSheet(ss, SHEET_REPAIR_LEDGER, REPAIR_LEDGER_HEADERS);
     ensureSimpleLedgerSheet(ss, SHEET_KAKAO_LOGS, KAKAO_LOG_HEADERS);
+    ensureSimpleLedgerSheet(ss, SHEET_AI_QA, AI_QA_HEADERS);
     const contracts = readSheetObjects(ss, SHEET_CONTRACTS);
     const payments  = readSheetObjects(ss, SHEET_PAYMENTS);
     const repairs   = readSheetObjects(ss, SHEET_REPAIRS);
@@ -707,6 +750,7 @@ function doGet(e) {
     const renewals  = readSheetObjects(ss, SHEET_RENEWALS);
     const repairLedger = readSheetObjects(ss, SHEET_REPAIR_LEDGER);
     const kakaoLogs    = readSheetObjects(ss, SHEET_KAKAO_LOGS);
+    const aiQa         = readSheetObjects(ss, SHEET_AI_QA);
     const monthlyMatrix = readMonthlyMatrix(ss, yearParam);
 
     return jsonOut({
@@ -722,6 +766,7 @@ function doGet(e) {
       renewals: renewals,
       repair_ledger: repairLedger,
       kakao_logs: kakaoLogs,
+      ai_qa: aiQa,
       monthly_matrix: monthlyMatrix
     });
   } catch (err) {
@@ -836,6 +881,28 @@ function doPost(e) {
       });
     }
 
+    if (payload.action === "upsert_ai_qa" && Array.isArray(payload.ai_qa)) {
+      const savedCnt = upsertRowsByKey(ss, SHEET_AI_QA, AI_QA_HEADERS, "저장ID", payload.ai_qa, []);
+      return jsonOut({
+        ok: true,
+        message: "AI질의응답 시트 저장 완료",
+        spreadsheetName: ss.getName(),
+        syncedAt: nowStr,
+        saved: savedCnt
+      });
+    }
+
+    if (payload.action === "delete_ai_qa" && payload.record_id) {
+      const delCnt = deleteRowByKey(ss, SHEET_AI_QA, "저장ID", payload.record_id);
+      return jsonOut({
+        ok: true,
+        message: "AI질의응답 삭제 완료",
+        spreadsheetName: ss.getName(),
+        syncedAt: nowStr,
+        deleted: delCnt
+      });
+    }
+
     const counts = {};
 
     if (Array.isArray(payload.contracts) && Array.isArray(payload.contract_headers)) {
@@ -901,6 +968,11 @@ function doPost(e) {
     ensureSimpleLedgerSheet(ss, SHEET_KAKAO_LOGS, KAKAO_LOG_HEADERS);
     if (Array.isArray(payload.kakao_logs) && payload.kakao_logs.length > 0) {
       counts.kakao_logs = upsertRowsByKey(ss, SHEET_KAKAO_LOGS, KAKAO_LOG_HEADERS, "기록ID", payload.kakao_logs, ["호실연계건수", "수리연계건수"]);
+    }
+
+    ensureSimpleLedgerSheet(ss, SHEET_AI_QA, AI_QA_HEADERS);
+    if (Array.isArray(payload.ai_qa) && payload.ai_qa.length > 0) {
+      counts.ai_qa = upsertRowsByKey(ss, SHEET_AI_QA, AI_QA_HEADERS, "저장ID", payload.ai_qa, []);
     }
 
     return jsonOut({
@@ -1120,6 +1192,7 @@ def push_to_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
     renewals_payload = [renewal_row_to_sheet_dict(r) for r in renewals_raw]
     repair_ledger_payload = [repair_row_to_ledger_dict(r) for r in repairs_raw]
     kakao_logs_payload = [kakao_log_to_sheet_dict(k) for k in db.list_kakao_logs()]
+    ai_qa_payload = [ai_qa_row_to_sheet_dict(q) for q in db.list_ai_qa_records()]
 
     body = {
         "contract_headers": CSV_COLUMNS,
@@ -1134,6 +1207,7 @@ def push_to_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
         "renewals": renewals_payload,
         "repair_ledger": repair_ledger_payload,
         "kakao_logs": kakao_logs_payload,
+        "ai_qa": ai_qa_payload,
         "monthly_matrix": monthly_matrix,
         "meta": {"year": year, "month": month, "exportedAt": datetime.datetime.now().isoformat()},
     }
@@ -1186,6 +1260,7 @@ def pull_from_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
         renewals = data.get("renewals") or []
         repair_ledger = data.get("repair_ledger") or []
         kakao_logs = data.get("kakao_logs") or []
+        ai_qa = data.get("ai_qa") or []
         monthly_matrix = data.get("monthly_matrix") or []
         matrix_year = db.parse_int_safe(data.get("matrixYear")) or year
 
@@ -1207,6 +1282,7 @@ def pull_from_google_sheet(url: str, year: int, month: int) -> Tuple[bool, str]:
             renewals_rows=renewals if renewals else None,
             repair_ledger_rows=repair_ledger if repair_ledger else None,
             kakao_logs_rows=kakao_logs if kakao_logs else None,
+            ai_qa_rows=ai_qa if ai_qa else None,
         )
         now_str = data.get("syncedAt") or datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         db.set_setting("last_sync_at", now_str)
@@ -1592,6 +1668,91 @@ def fetch_kakao_logs_from_sheet(url: str) -> Tuple[bool, int, str]:
         return True, cnt, f"카톡대화기록 {cnt}건 동기화 완료"
     except Exception as e:
         return False, 0, f"카톡대화기록 불러오기 오류: {e}"
+
+
+# ==============================================================================
+# 제미나이 AI 질의응답(AI질의응답 탭) 구글 시트 전용 동기화
+# ==============================================================================
+def ai_qa_row_to_sheet_dict(q: Dict[str, Any]) -> Dict[str, Any]:
+    ans = str(q.get("answer") or q.get("AI답변") or "")
+    if len(ans) > MAX_SHEET_CELL_CHARS:
+        ans = ans[:MAX_SHEET_CELL_CHARS] + "\n...(구글 시트 셀 용량 제한으로 뒷부분 축약)"
+    q_txt = str(q.get("question") or q.get("질문내용") or "")
+    if len(q_txt) > 20000:
+        q_txt = q_txt[:20000]
+    return {
+        "저장ID": str(q.get("record_id") or q.get("저장ID") or ""),
+        "저장일시": str(q.get("saved_at") or q.get("저장일시") or ""),
+        "제목": str(q.get("title") or q.get("제목") or ""),
+        "질문내용": q_txt,
+        "AI답변": ans,
+        "데이터참고여부": str(q.get("used_data") or q.get("데이터참고여부") or "아니오"),
+    }
+
+
+def fetch_ai_qa_from_sheet(url: str) -> Tuple[bool, int, str]:
+    u = (url or "").strip()
+    if not u.startswith("https://script.google.com/"):
+        return False, 0, "Apps Script URL 미연결"
+    try:
+        resp = requests.get(u, params={"action": "ai_qa"}, timeout=15, allow_redirects=True)
+        ok, data, msg = _parse_apps_script_response(resp)
+        if not ok:
+            return False, 0, msg
+        cnt = db.sync_ai_qa_from_rows(data.get("ai_qa") or [])
+        return True, cnt, f"AI질의응답 {cnt}건 동기화 완료"
+    except Exception as e:
+        return False, 0, f"AI질의응답 불러오기 오류: {e}"
+
+
+def push_ai_qa_records_to_sheet(url: str, records: List[Dict[str, Any]]) -> Tuple[bool, str]:
+    u = (url or "").strip()
+    if not u.startswith("https://script.google.com/"):
+        return True, "로컬 DB에 저장되었습니다. (구글 시트 URL 연결 시 시트에도 자동 저장)"
+    if not records:
+        return True, "저장할 기록이 없습니다."
+    payload = {
+        "action": "upsert_ai_qa",
+        "ai_qa": [ai_qa_row_to_sheet_dict(r) for r in records],
+    }
+    try:
+        resp = requests.post(
+            u,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            timeout=25,
+            allow_redirects=True,
+        )
+        ok, data, msg = _parse_apps_script_response(resp)
+        if not ok:
+            return False, f"구글 시트 'AI질의응답' 반영 실패: {msg}"
+        return True, f"구글 시트 'AI질의응답' 탭에 {data.get('saved', len(records))}건 저장 완료!"
+    except Exception as e:
+        return False, f"구글 시트 'AI질의응답' 저장 오류: {e}"
+
+
+def delete_ai_qa_from_sheet(url: str, record_id: str) -> Tuple[bool, str]:
+    u = (url or "").strip()
+    if not u.startswith("https://script.google.com/"):
+        return True, "로컬 DB에서 삭제되었습니다."
+    payload = {
+        "action": "delete_ai_qa",
+        "record_id": str(record_id or "").strip(),
+    }
+    try:
+        resp = requests.post(
+            u,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            timeout=20,
+            allow_redirects=True,
+        )
+        ok, _, msg = _parse_apps_script_response(resp)
+        if not ok:
+            return False, f"구글 시트 'AI질의응답' 삭제 실패: {msg}"
+        return True, "구글 시트 'AI질의응답'에서도 삭제 완료"
+    except Exception as e:
+        return False, f"구글 시트 'AI질의응답' 삭제 오류: {e}"
 
 
 

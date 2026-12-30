@@ -14,6 +14,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
+import core_ai_qa as ai_qa_mod
 import core_db as db
 import core_kakao as kakao_mod
 import core_law as law_mod
@@ -23,14 +24,16 @@ import core_sync as sync_mod
 
 # Streamlit Cloud 핫리로드 시 이전 모듈 캐시로 인한 AttributeError 방지
 if (
-    getattr(sync_mod, "SYNC_VER", "") != "8.0"
+    getattr(sync_mod, "SYNC_VER", "") != "9.0"
     or getattr(renewals_mod, "RENEWALS_VER", "") != "9.0"
     or getattr(kakao_mod, "KAKAO_VER", "") != "9.2"
+    or getattr(ai_qa_mod, "AI_QA_VER", "") != "1.0"
 ):
     db = importlib.reload(db)
     sync_mod = importlib.reload(sync_mod)
     renewals_mod = importlib.reload(renewals_mod)
     kakao_mod = importlib.reload(kakao_mod)
+    ai_qa_mod = importlib.reload(ai_qa_mod)
 
 DATE_PICKER_MIN = datetime.date(2015, 1, 1)
 DATE_PICKER_MAX = datetime.date(2050, 12, 31)
@@ -120,9 +123,19 @@ def hydrate_renewals_cached(script_url: str, cache_ver: str = "7.3") -> Tuple[bo
     return ok, cnt
 
 
+@st.cache_data(ttl=60, show_spinner=False)
+def hydrate_ai_qa_cached(script_url: str, cache_ver: str = "1.0") -> Tuple[bool, int]:
+    """구글 시트 'AI질의응답' 탭 데이터를 최신 상태로 내장 DB에 동기화합니다."""
+    if not script_url:
+        return False, 0
+    ok, cnt, _ = sync_mod.fetch_ai_qa_from_sheet(script_url)
+    return ok, cnt
+
+
 def _clear_broker_form_state() -> None:
     load_primary_brokers_cached.clear()
     hydrate_renewals_cached.clear()
+    hydrate_ai_qa_cached.clear()
     for _k in list(st.session_state.keys()):
         if str(_k).startswith("broker_url_input_"):
             st.session_state.pop(_k, None)
@@ -290,6 +303,46 @@ st.markdown(
         section[data-testid="stSidebar"] .stButton button[kind="primary"] * {{
             color: #FFFFFF !important;
             font-weight: 700 !important;
+        }}
+        /* 사이드바 전용 컬러 버튼: ✨ 제미나이 AI 질의응답 (딥 인디고·에메랄드 그라데이션 + 샴페인 골드 테두리 + 광택 호버) */
+        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa button {{
+            background: linear-gradient(135deg, #1E3A8A 0%, #0F766E 100%) !important;
+            border: 1.5px solid #D4AF37 !important;
+            border-radius: 9px !important;
+            color: #FFFFFF !important;
+            min-height: 41px !important;
+            height: 41px !important;
+            box-shadow: 0 3px 10px rgba(30, 58, 138, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
+            position: relative !important;
+            overflow: hidden !important;
+            transition: all 0.22s ease !important;
+        }}
+        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa button::after {{
+            content: "" !important;
+            position: absolute !important;
+            top: 0 !important;
+            left: -75% !important;
+            width: 50% !important;
+            height: 100% !important;
+            background: linear-gradient(120deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.28) 50%, rgba(255,255,255,0) 100%) !important;
+            transform: skewX(-20deg) !important;
+            transition: left 0.45s ease !important;
+            pointer-events: none !important;
+        }}
+        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa button:hover {{
+            background: linear-gradient(135deg, #1D4ED8 0%, #0D9488 100%) !important;
+            border-color: #F3D97C !important;
+            box-shadow: 0 5px 15px rgba(15, 118, 110, 0.34), 0 0 0 1px rgba(212, 175, 55, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.32) !important;
+            transform: translateY(-1px) !important;
+        }}
+        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa button:hover::after {{
+            left: 130% !important;
+        }}
+        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa button *,
+        section[data-testid="stSidebar"] .st-key-sb_btn_gemini_qa button p {{
+            color: #FFFFFF !important;
+            font-weight: 800 !important;
+            letter-spacing: -0.01em !important;
         }}
         section[data-testid="stSidebar"] [data-testid="stExpander"] {{
             background-color: #F8FAFC !important;
@@ -1491,6 +1544,16 @@ with st.sidebar:
     ):
         _go_page("총괄 대시보드")
 
+    # 2-1) 전용 컬러 메뉴 버튼: ✨ 제미나이 AI 질의응답
+    with st.container(key="sb_btn_gemini_qa"):
+        if st.button(
+            "✨ 제미나이 AI 질의응답",
+            type="primary" if _is_active("제미나이 AI 질의응답") else "secondary",
+            use_container_width=True,
+            key="nav_pg_ai_qa",
+        ):
+            _go_page("제미나이 AI 질의응답")
+
     # 3) 주메뉴 드롭다운: 임대·계약 관리
     lease_pages = {"table", "units", "renewal", "add", "recent_contracts"}
     with st.expander("임대·계약 관리", expanded=(cur_page in lease_pages or cur_page == "총괄 대시보드")):
@@ -1616,6 +1679,7 @@ sel_month = int(st.session_state["sel_month"])
 if active_script_url:
     hydrate_sheet_once_per_boot(active_script_url, sel_year, sel_month)
     hydrate_renewals_cached(active_script_url)
+    hydrate_ai_qa_cached(active_script_url)
 units = db.get_contracts_with_status(sel_year, sel_month)
 metrics = db.compute_dashboard_metrics(units)
 expiring_90_units = renewals_mod.get_expiring_units_90d(units)
@@ -1744,7 +1808,18 @@ if _m_flash:
 # ==============================================================================
 # 6. 전용 전체화면 라우터 (current_page 기반 단일 페이지 전환)
 # ==============================================================================
-if current_page == "renewal":
+if current_page == "제미나이 AI 질의응답":
+    ai_qa_mod.render_ai_qa_page(
+        units=units,
+        metrics=metrics,
+        sel_year=sel_year,
+        sel_month=sel_month,
+        active_script_url=active_script_url,
+        clear_caches_fn=_clear_broker_form_state,
+    )
+    st.stop()
+
+elif current_page == "renewal":
     renewals_mod.render_renewal_management_view(
         units=units,
         sel_year=sel_year,

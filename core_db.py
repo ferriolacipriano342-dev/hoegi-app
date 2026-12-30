@@ -161,6 +161,19 @@ def init_tables() -> None:
         )
         """
     )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ai_qa_records (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            record_id TEXT UNIQUE NOT NULL,
+            saved_at TEXT DEFAULT '',
+            title TEXT DEFAULT '',
+            question TEXT DEFAULT '',
+            answer TEXT DEFAULT '',
+            used_data TEXT DEFAULT '아니오'
+        )
+        """
+    )
 
     # repairs 테이블에 정산상태/비고/외부기록ID 컬럼 안전 추가
     cur.execute("PRAGMA table_info(repairs)")
@@ -1283,6 +1296,87 @@ def sync_kakao_logs_from_rows(log_rows: List[Dict[str, Any]]) -> int:
 
 
 # ==============================================================================
+# 제미나이 AI 질의응답 누적 이력 (ai_qa_records) CRUD
+# ==============================================================================
+def list_ai_qa_records() -> List[Dict[str, Any]]:
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT * FROM ai_qa_records ORDER BY saved_at DESC, id DESC"
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def upsert_ai_qa_record(rec: Dict[str, Any]) -> Dict[str, Any]:
+    record_id = str(rec.get("record_id") or rec.get("저장ID") or "").strip()
+    if not record_id:
+        record_id = f"QA-{datetime.datetime.now().strftime('%Y%m%d%H%M%S%f')[:17]}"
+    saved_at = str(rec.get("saved_at") or rec.get("저장일시") or "").strip()
+    if not saved_at:
+        saved_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    title = str(rec.get("title") or rec.get("제목") or "").strip() or "제목 없음"
+    question = str(rec.get("question") or rec.get("질문내용") or "").strip()
+    answer = str(rec.get("answer") or rec.get("AI답변") or "").strip()
+    used_raw = rec.get("used_data") if "used_data" in rec else rec.get("데이터참고여부", "아니오")
+    if isinstance(used_raw, bool):
+        used_data = "예" if used_raw else "아니오"
+    else:
+        u_str = str(used_raw or "").strip()
+        used_data = "예" if u_str in ("예", "Y", "Yes", "TRUE", "true", "참고", "O", "1") else "아니오"
+
+    conn = get_db()
+    conn.execute(
+        """
+        INSERT INTO ai_qa_records (
+            record_id, saved_at, title, question, answer, used_data
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(record_id) DO UPDATE SET
+            saved_at = excluded.saved_at,
+            title = excluded.title,
+            question = excluded.question,
+            answer = excluded.answer,
+            used_data = excluded.used_data
+        """,
+        (record_id, saved_at, title, question, answer, used_data),
+    )
+    conn.commit()
+    row = conn.execute(
+        "SELECT * FROM ai_qa_records WHERE record_id = ?", (record_id,)
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else {}
+
+
+def delete_ai_qa_record(record_id: str) -> None:
+    conn = get_db()
+    conn.execute(
+        "DELETE FROM ai_qa_records WHERE record_id = ?",
+        (str(record_id or "").strip(),),
+    )
+    conn.commit()
+    conn.close()
+
+
+def sync_ai_qa_from_rows(qa_rows: List[Dict[str, Any]]) -> int:
+    if not qa_rows:
+        return 0
+    cnt = 0
+    for qr in qa_rows:
+        if not (
+            qr.get("저장ID")
+            or qr.get("record_id")
+            or qr.get("제목")
+            or qr.get("title")
+            or qr.get("질문내용")
+            or qr.get("question")
+        ):
+            continue
+        upsert_ai_qa_record(qr)
+        cnt += 1
+    return cnt
+
+
+# ==============================================================================
 # 전체 테이블 스냅샷 / 복원 (구글 시트 & CSV 백업용)
 # ==============================================================================
 def get_all_payments() -> List[Dict[str, Any]]:
@@ -1337,6 +1431,7 @@ def restore_contracts_and_optional_tables(
     renewals_rows: Optional[List[Dict[str, Any]]] = None,
     repair_ledger_rows: Optional[List[Dict[str, Any]]] = None,
     kakao_logs_rows: Optional[List[Dict[str, Any]]] = None,
+    ai_qa_rows: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, int]:
     """CSV 또는 구글 시트에서 가져온 데이터를 기존 DB에 안전하게 병합/복원합니다."""
     create_db_safety_snapshot()
@@ -1632,6 +1727,7 @@ def restore_contracts_and_optional_tables(
     renewals_synced = sync_renewals_from_rows(renewals_rows or [])
     repair_ledger_synced = sync_repair_ledger_from_rows(repair_ledger_rows or [])
     kakao_logs_synced = sync_kakao_logs_from_rows(kakao_logs_rows or [])
+    ai_qa_synced = sync_ai_qa_from_rows(ai_qa_rows or [])
 
     return {
         "updated": updated,
@@ -1641,4 +1737,5 @@ def restore_contracts_and_optional_tables(
         "schedules_synced": schedules_synced,
         "renewals_synced": renewals_synced,
         "kakao_logs_synced": kakao_logs_synced,
+        "ai_qa_synced": ai_qa_synced,
     }

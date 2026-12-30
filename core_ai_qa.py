@@ -1,0 +1,917 @@
+import datetime
+import html as html_lib
+import json
+import re
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import streamlit as st
+import streamlit.components.v1 as components
+
+import core_db as db
+import core_kakao as kakao_mod
+import core_sync as sync_mod
+
+try:
+    from google import genai
+    from google.genai import types as genai_types
+    HAS_GENAI = True
+except Exception:
+    genai = None
+    genai_types = None
+    HAS_GENAI = False
+
+AI_QA_VER = "1.0"
+
+# 2026년 기준 안정적·고성능 모델 우선 순위 + 404/503/429 자동 폴백
+QA_MODEL_CANDIDATES = [
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3-flash",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+]
+
+
+# ==============================================================================
+# 1. 회기동 39가구 현황 컨텍스트 빌더 (선택 시 프롬프트에 첨부)
+# ==============================================================================
+def build_hoegi_context_summary(
+    units: List[Dict[str, Any]],
+    metrics: Dict[str, Any],
+    sel_year: int,
+    sel_month: int,
+) -> str:
+    today_str = datetime.date.today().isoformat()
+    lines: List[str] = [
+        f"[회기동 39가구 임대관리 현재 현황 요약 — 기준일 {today_str}, 조회월 {sel_year}년 {sel_month}월]",
+        f"- 총 호수: {metrics.get('total_units', len(units))}호 (입주 {metrics.get('occupied_units', 0)}호 / 공실 {metrics.get('vacant_units', 0)}호)",
+        f"- 총 보증금: {db.format_won(metrics.get('total_deposit', 0))} ({db.format_eok(metrics.get('total_deposit', 0))})",
+        f"- 월 임대료(월세) 합계: {db.format_won(metrics.get('total_rent', 0))} / 월 관리비 합계: {db.format_won(metrics.get('total_maint', 0))}",
+        f"- 당월 수납 완료: {metrics.get('paid_count', 0)}호 / 미납: {metrics.get('unpaid_count', 0)}호 (수납률 {metrics.get('collection_rate', 0):.1f}%)",
+        f"- 2개월 이내 만기(또는 만료경과): {metrics.get('expiring_count', 0)}호 / 임대차신고 미완료: {metrics.get('unreported_count', 0)}호",
+        "",
+        "[전체 호실 계약 목록]",
+        "동/호수 | 임차인 | 상태 | 보증금(만) | 월세(만) | 관리비(만) | 계약시작일 | 계약만기일 | 신고여부 | 비고",
+    ]
+    for u in units:
+        dep_m = round(db.parse_int_safe(u.get("deposit")) / 10000)
+        rent_m = round(db.parse_int_safe(u.get("rent")) / 10000)
+        maint_m = round(db.parse_int_safe(u.get("maintenance_fee")) / 10000)
+        note_clean = str(u.get("note") or "").replace("\n", " ").strip()[:60]
+        lines.append(
+            f"{u.get('dong', '')} {u.get('room', '')}호 | {u.get('tenant_name', '')} | "
+            f"{u.get('occupancy_status', '')} | {dep_m:,} | {rent_m:,} | {maint_m:,} | "
+            f"{u.get('start_date', '')} | {u.get('expiry_date', '')} | "
+            f"{u.get('report_status', '')} | {note_clean}"
+        )
+
+    # 최근 진행 중인 카톡/재계약 현황
+    try:
+        ongoing = kakao_mod.get_ongoing_kakao_items(units)
+        if ongoing:
+            lines.append("")
+            lines.append(f"[현재 진행 중(미완료) 현장·재계약·수리 항목 ({len(ongoing)}건)]")
+            for item in ongoing[:20]:
+                lines.append(
+                    f"- [{item.get('date_str', '')}] ({item.get('category', '')}) "
+                    f"{item.get('target', '')} · {item.get('status', '')}: {item.get('summary', '')}"
+                )
+    except Exception:
+        pass
+
+    # 최근 수리·보수 이력 요약
+    try:
+        repairs = db.list_repairs()
+        if repairs:
+            lines.append("")
+            lines.append(f"[최근 수리·보수 내역 (최근 {min(len(repairs), 12)}건)]")
+            for r in repairs[:12]:
+                rm_disp = r.get("room", "")
+                if rm_disp and rm_disp not in ("공통", "전체", "공용부") and not str(rm_disp).endswith("호"):
+                    rm_disp = f"{rm_disp}호"
+                lines.append(
+                    f"- [{r.get('repair_date', '')}] {r.get('dong', '')} {rm_disp} · "
+                    f"{r.get('title', '')} ({db.format_won(r.get('cost', 0))}, {r.get('settlement_status', '정산완료')})"
+                )
+    except Exception:
+        pass
+
+    return "\n".join(lines)
+
+
+# ==============================================================================
+# 2. 제미나이 AI 호출 + 핵심 제목(15~25자) 자동 추천 파싱
+# ==============================================================================
+def _fallback_title(question: str) -> str:
+    clean = re.sub(r"\s+", " ", str(question or "").strip())
+    clean = re.sub(r"[?？!！.,]+$", "", clean).strip()
+    if len(clean) <= 24:
+        return clean or "임대관리 AI 질의응답"
+    return clean[:23].rstrip() + "…"
+
+
+def _parse_title_and_answer(raw_text: str, question: str) -> Tuple[str, str]:
+    txt = str(raw_text or "").strip()
+    if not txt:
+        return _fallback_title(question), ""
+
+    suggested_title = ""
+    body = txt
+    m = re.match(r"^\s*\[\[제목\s*:\s*([^\]]+)\]\]\s*\n?", txt)
+    if m:
+        suggested_title = m.group(1).strip()
+        body = txt[m.end():].strip()
+    else:
+        m2 = re.match(r"^\s*제목\s*[:：]\s*(.+)\n+", txt)
+        if m2 and len(m2.group(1).strip()) <= 45:
+            suggested_title = m2.group(1).strip().strip('"').strip("'")
+            body = txt[m2.end():].strip()
+
+    if not suggested_title:
+        suggested_title = _fallback_title(question)
+    elif len(suggested_title) > 36:
+        suggested_title = suggested_title[:35].rstrip() + "…"
+
+    return suggested_title, body
+
+
+def ask_gemini_qa(
+    question: str,
+    api_key: str,
+    context_text: str = "",
+) -> Tuple[bool, str, str, str, str]:
+    """
+    질문을 Gemini AI에 전송하고 (ok, suggested_title, answer_markdown, used_model, error_msg)를 반환합니다.
+    """
+    q = str(question or "").strip()
+    if not q:
+        return False, "", "", "", "질문 내용을 입력해 주세요."
+    if not HAS_GENAI:
+        return (
+            False,
+            "",
+            "",
+            "",
+            "`google-genai` 패키지가 설치되어 있지 않습니다. `requirements.txt`를 확인해 주세요.",
+        )
+    if not api_key:
+        return (
+            False,
+            "",
+            "",
+            "",
+            "GEMINI_API_KEY가 설정되어 있지 않습니다. 아래 안내에 따라 API 키를 입력·저장해 주세요.",
+        )
+
+    system_instruction = (
+        "당신은 대한민국 서울시 동대문구 회기동 다가구주택(A동·B동 총 39가구) 임대인의 전담 "
+        "부동산 자산관리·주택임대차보호법·계약 실무·임대소득 세무·시설 보수 자문 AI 전문가입니다.\n"
+        "답변 작성 규칙:\n"
+        "1. 반드시 응답의 맨 첫 줄에 질문의 핵심을 담은 15~25자 내외의 한국어 제목을 "
+        "`[[제목: 핵심 제목]]` 형식으로 한 줄만 작성하세요.\n"
+        "2. 둘째 줄부터는 전문가 리포트 형식으로 마크다운 소제목(###), 글머리표, 비교 표(| ... |), "
+        "핵심 강조(**...**)를 활용해 가독성 높고 실무에 바로 쓸 수 있게 답변하세요.\n"
+        "3. 법령·세무·특약 관련 질문은 최신 대한민국 주택임대차보호법·민법·소득세법 실무 기준을 근거로 "
+        "구체적인 조항·기준·주의사항과 함께 바로 복사해 쓸 수 있는 문구(필요 시)를 제시하세요.\n"
+        "4. 회기동 39가구 현황 데이터가 함께 제공된 경우, 해당 호실의 실제 보증금·월세·만기일·비고를 "
+        "정확히 대조해 맞춤형으로 분석하세요. 데이터에 없는 사실은 추측하지 마세요."
+    )
+
+    if context_text:
+        user_prompt = (
+            f"{context_text}\n\n"
+            "==================================================\n"
+            f"[임대인 질문]\n{q}\n"
+            "==================================================\n"
+            "위 회기동 39가구 현황 데이터를 참고하여 정확하고 실무적인 전문가 리포트 형태로 답변해 주세요."
+        )
+    else:
+        user_prompt = (
+            f"[임대인 질문]\n{q}\n\n"
+            "위 질문에 대해 정확하고 실무적인 전문가 리포트 형태로 답변해 주세요."
+        )
+
+    try:
+        client = genai.Client(api_key=api_key)
+        last_err: Optional[Exception] = None
+        response = None
+        used_model = ""
+
+        for model_name in QA_MODEL_CANDIDATES:
+            for attempt in range(2):
+                try:
+                    response = client.models.generate_content(
+                        model=model_name,
+                        contents=user_prompt,
+                        config=genai_types.GenerateContentConfig(
+                            system_instruction=system_instruction,
+                            temperature=0.3,
+                        ),
+                    )
+                    used_model = model_name
+                    break
+                except Exception as model_err:
+                    last_err = model_err
+                    err_str = str(model_err)
+                    if "404" in err_str or "NOT_FOUND" in err_str:
+                        break
+                    if (
+                        "503" in err_str
+                        or "UNAVAILABLE" in err_str
+                        or "429" in err_str
+                        or "RESOURCE_EXHAUSTED" in err_str
+                    ):
+                        if attempt == 0:
+                            time.sleep(1.2)
+                            continue
+                        break
+                    raise
+            if response is not None:
+                break
+
+        if response is None:
+            err_txt = str(last_err or "알 수 없는 오류")
+            if "503" in err_txt or "UNAVAILABLE" in err_txt:
+                return (
+                    False,
+                    "",
+                    "",
+                    "",
+                    "Gemini AI 서버가 일시적으로 혼잡합니다(503). 10~20초 뒤 다시 시도해 주세요.",
+                )
+            if "429" in err_txt or "RESOURCE_EXHAUSTED" in err_txt:
+                return (
+                    False,
+                    "",
+                    "",
+                    "",
+                    "Gemini API 호출 한도에 일시 도달했습니다(429). 잠시 후 다시 시도해 주세요.",
+                )
+            if "API_KEY_INVALID" in err_txt or "401" in err_txt or "403" in err_txt:
+                return (
+                    False,
+                    "",
+                    "",
+                    "",
+                    "GEMINI_API_KEY가 유효하지 않거나 권한이 부족합니다. API 키를 다시 확인해 주세요.",
+                )
+            return False, "", "", "", f"Gemini AI 호출 오류: {err_txt}"
+
+        raw_text = str(getattr(response, "text", "") or "").strip()
+        if not raw_text:
+            return False, "", "", used_model, "AI 응답이 비어 있습니다. 질문을 조금 더 구체적으로 입력해 주세요."
+
+        suggested_title, answer_md = _parse_title_and_answer(raw_text, q)
+        return True, suggested_title, answer_md, used_model, ""
+    except Exception as e:
+        return False, "", "", "", f"AI 답변 생성 중 예외가 발생했습니다: {e}"
+
+
+# ==============================================================================
+# 3. 복사 · A4 인쇄 · TXT/MD 다운로드 유틸리티
+# ==============================================================================
+def _build_export_text(
+    title: str,
+    saved_at: str,
+    question: str,
+    answer: str,
+    used_data: str,
+    as_markdown: bool = False,
+) -> str:
+    if as_markdown:
+        return (
+            f"# {title}\n\n"
+            f"- **작성/저장일시**: {saved_at}\n"
+            f"- **39가구 데이터 참고**: {used_data}\n\n"
+            f"## 질문 내용\n\n{question}\n\n"
+            f"---\n\n"
+            f"## 제미나이 AI 전문가 답변\n\n{answer}\n"
+        )
+    return (
+        f"[회기동 39가구 임대관리 · 제미나이 AI 질의응답]\n"
+        f"제목: {title}\n"
+        f"일시: {saved_at}\n"
+        f"39가구 데이터 참고: {used_data}\n"
+        f"{'=' * 60}\n"
+        f"[질문 내용]\n{question}\n\n"
+        f"{'-' * 60}\n"
+        f"[AI 전문가 답변]\n{answer}\n"
+    )
+
+
+def _markdown_to_simple_print_html(md_text: str) -> str:
+    """A4 인쇄 팝업용 경량 마크다운 → HTML 변환기 (표·제목·목록·굵은글씨 지원)."""
+    lines = str(md_text or "").splitlines()
+    out: List[str] = []
+    in_ul = False
+    in_table = False
+
+    def _inline(s: str) -> str:
+        esc = html_lib.escape(s)
+        esc = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", esc)
+        esc = re.sub(r"`([^`]+)`", r"<code>\1</code>", esc)
+        return esc
+
+    i = 0
+    while i < len(lines):
+        raw = lines[i]
+        stripped = raw.strip()
+
+        # 마크다운 테이블 처리
+        if stripped.startswith("|") and stripped.endswith("|") and stripped.count("|") >= 2:
+            if in_ul:
+                out.append("</ul>")
+                in_ul = False
+            cells = [c.strip() for c in stripped.strip("|").split("|")]
+            is_sep = all(re.match(r"^:?-{2,}:?$", c.replace(" ", "")) for c in cells if c != "")
+            if not in_table:
+                out.append("<table><thead><tr>" + "".join(f"<th>{_inline(c)}</th>" for c in cells) + "</tr></thead><tbody>")
+                in_table = True
+            elif not is_sep:
+                out.append("<tr>" + "".join(f"<td>{_inline(c)}</td>" for c in cells) + "</tr>")
+            i += 1
+            continue
+        elif in_table:
+            out.append("</tbody></table>")
+            in_table = False
+
+        if not stripped:
+            if in_ul:
+                out.append("</ul>")
+                in_ul = False
+            i += 1
+            continue
+
+        if re.match(r"^-{3,}$", stripped):
+            if in_ul:
+                out.append("</ul>")
+                in_ul = False
+            out.append("<hr/>")
+            i += 1
+            continue
+
+        hm = re.match(r"^(#{1,4})\s+(.+)$", stripped)
+        if hm:
+            if in_ul:
+                out.append("</ul>")
+                in_ul = False
+            lvl = min(len(hm.group(1)) + 1, 4)
+            out.append(f"<h{lvl}>{_inline(hm.group(2))}</h{lvl}>")
+            i += 1
+            continue
+
+        lm = re.match(r"^[-*•]\s+(.+)$", stripped)
+        if lm:
+            if not in_ul:
+                out.append("<ul>")
+                in_ul = True
+            out.append(f"<li>{_inline(lm.group(1))}</li>")
+            i += 1
+            continue
+
+        if in_ul:
+            out.append("</ul>")
+            in_ul = False
+        out.append(f"<p>{_inline(stripped)}</p>")
+        i += 1
+
+    if in_ul:
+        out.append("</ul>")
+    if in_table:
+        out.append("</tbody></table>")
+    return "\n".join(out)
+
+
+def _render_copy_and_print_buttons(
+    title: str,
+    saved_at: str,
+    question: str,
+    answer: str,
+    used_data: str,
+    uid: str,
+) -> None:
+    plain_payload = _build_export_text(title, saved_at, question, answer, used_data, as_markdown=False)
+    body_html = _markdown_to_simple_print_html(answer)
+    print_doc = f"""<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"/>
+<title>{html_lib.escape(title)} - 회기동 39가구 임대관리</title>
+<style>
+  @page {{ size: A4; margin: 16mm 15mm; }}
+  body {{
+    font-family: 'Malgun Gothic', 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif;
+    color: #0F172A; line-height: 1.65; font-size: 10.5pt; margin: 0; padding: 12px 18px;
+  }}
+  .doc-head {{
+    border-bottom: 2px solid #0F2942; padding-bottom: 10px; margin-bottom: 14px;
+  }}
+  .eyebrow {{ font-size: 8.5pt; font-weight: 700; color: #B48A20; letter-spacing: 0.08em; }}
+  h1 {{ font-size: 15pt; margin: 4px 0 6px 0; color: #0F2942; }}
+  .meta {{ font-size: 9pt; color: #475569; }}
+  .q-box {{
+    background: #F8FAFC; border: 1px solid #CBD5E1; border-left: 3.5px solid #1E3A8A;
+    border-radius: 6px; padding: 10px 12px; margin-bottom: 16px; white-space: pre-wrap;
+  }}
+  .q-lbl {{ font-size: 8.5pt; font-weight: 800; color: #1E3A8A; margin-bottom: 4px; }}
+  h2, h3, h4 {{ color: #0F2942; margin: 12px 0 6px 0; }}
+  p {{ margin: 5px 0; }}
+  ul {{ margin: 5px 0 8px 18px; padding: 0; }}
+  li {{ margin: 3px 0; }}
+  table {{ width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 9.5pt; }}
+  th, td {{ border: 1px solid #CBD5E1; padding: 6px 8px; text-align: left; }}
+  th {{ background: #EFF6FF; font-weight: 700; color: #0F2942; }}
+  code {{ background: #F1F5F9; padding: 1px 4px; border-radius: 4px; font-size: 9.2pt; }}
+  hr {{ border: none; border-top: 1px solid #E2E8F0; margin: 12px 0; }}
+</style>
+</head>
+<body>
+  <div class="doc-head">
+    <div class="eyebrow">HOEGI ASSET MANAGEMENT · GEMINI AI REPORT</div>
+    <h1>{html_lib.escape(title)}</h1>
+    <div class="meta">작성일시: {html_lib.escape(saved_at)} · 39가구 데이터 참고: {html_lib.escape(used_data)}</div>
+  </div>
+  <div class="q-box"><div class="q-lbl">질문 내용</div>{html_lib.escape(question)}</div>
+  <div class="ans-body">{body_html}</div>
+</body>
+</html>"""
+
+    js_plain = json.dumps(plain_payload, ensure_ascii=False)
+    js_print = json.dumps(print_doc, ensure_ascii=False)
+    safe_uid = re.sub(r"[^A-Za-z0-9_]", "_", uid)
+
+    components.html(
+        f"""
+        <div style="display:flex; gap:6px; justify-content:flex-end; align-items:center; width:100%; font-family:'Pretendard','Noto Sans KR',sans-serif;">
+          <button id="cp_{safe_uid}" style="
+            flex:1; height:36px; border-radius:8px; border:1px solid #CBD5E1; background:#FFFFFF;
+            color:#1E293B; font-size:12.5px; font-weight:700; cursor:pointer; padding:0 8px;
+            transition:all 0.15s ease; white-space:nowrap;">
+            📋 복사
+          </button>
+          <button id="pr_{safe_uid}" style="
+            flex:1; height:36px; border-radius:8px; border:1px solid #CBD5E1; background:#F8FAFC;
+            color:#0F2942; font-size:12.5px; font-weight:700; cursor:pointer; padding:0 8px;
+            transition:all 0.15s ease; white-space:nowrap;">
+            🖨️ A4 인쇄
+          </button>
+        </div>
+        <script>
+          (function() {{
+            const txt = {js_plain};
+            const htmlDoc = {js_print};
+            const cpBtn = document.getElementById("cp_{safe_uid}");
+            const prBtn = document.getElementById("pr_{safe_uid}");
+            if (cpBtn) {{
+              cpBtn.addEventListener("click", async function() {{
+                try {{
+                  await navigator.clipboard.writeText(txt);
+                  cpBtn.innerText = "✓ 복사됨";
+                  cpBtn.style.background = "#ECFDF5";
+                  cpBtn.style.borderColor = "#34D399";
+                  cpBtn.style.color = "#065F46";
+                }} catch (e) {{
+                  const ta = document.createElement("textarea");
+                  ta.value = txt;
+                  document.body.appendChild(ta);
+                  ta.select();
+                  document.execCommand("copy");
+                  document.body.removeChild(ta);
+                  cpBtn.innerText = "✓ 복사됨";
+                }}
+                setTimeout(() => {{
+                  cpBtn.innerText = "📋 복사";
+                  cpBtn.style.background = "#FFFFFF";
+                  cpBtn.style.borderColor = "#CBD5E1";
+                  cpBtn.style.color = "#1E293B";
+                }}, 1800);
+              }});
+            }}
+            if (prBtn) {{
+              prBtn.addEventListener("click", function() {{
+                const w = window.open("", "_blank", "width=900,height=720");
+                if (w) {{
+                  w.document.open();
+                  w.document.write(htmlDoc);
+                  w.document.close();
+                  w.focus();
+                  setTimeout(() => {{ w.print(); }}, 250);
+                }}
+              }});
+            }}
+          }})();
+        </script>
+        """,
+        height=44,
+    )
+
+
+def _render_report_card(
+    title: str,
+    saved_at: str,
+    question: str,
+    answer: str,
+    used_data: str,
+    uid: str,
+    model_name: str = "",
+) -> None:
+    """전문가 리포트 전체 폭 카드 (마크다운 표·글머리표 완벽 렌더링 + 복사/인쇄/TXT/MD 버튼)."""
+    safe_file = re.sub(r"[^0-9A-Za-z가-힣_\-]", "_", title)[:36] or "AI_질의응답"
+    date_tag = (saved_at[:10] if saved_at else datetime.date.today().isoformat()).replace("-", "")
+    txt_bytes = _build_export_text(title, saved_at, question, answer, used_data, as_markdown=False).encode("utf-8-sig")
+    md_bytes = _build_export_text(title, saved_at, question, answer, used_data, as_markdown=True).encode("utf-8-sig")
+
+    with st.container(border=True):
+        top_l, top_r1, top_r2, top_r3 = st.columns([2.4, 1.15, 0.55, 0.55])
+        with top_l:
+            data_badge = (
+                '<span style="background:#ECFDF5;color:#065F46;border:1px solid #6EE7B7;'
+                'border-radius:999px;padding:2px 9px;font-size:0.74rem;font-weight:800;">39가구 데이터 참고</span>'
+                if used_data == "예"
+                else '<span style="background:#F1F5F9;color:#475569;border:1px solid #CBD5E1;'
+                'border-radius:999px;padding:2px 9px;font-size:0.74rem;font-weight:700;">일반 법령·실무 질의</span>'
+            )
+            model_pill = (
+                f'<span style="color:#64748B;font-size:0.74rem;font-weight:600;margin-left:6px;">· {html_lib.escape(model_name)}</span>'
+                if model_name
+                else ""
+            )
+            st.markdown(
+                f'<div style="padding:2px 0 4px 0;">'
+                f'<div style="font-size:1.12rem;font-weight:800;color:#0F2942;line-height:1.35;margin-bottom:5px;">'
+                f'{html_lib.escape(title)}</div>'
+                f'<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;">'
+                f'{data_badge}'
+                f'<span style="font-size:0.78rem;color:#64748B;font-weight:600;">{html_lib.escape(saved_at)}</span>'
+                f'{model_pill}'
+                f'</div></div>',
+                unsafe_allow_html=True,
+            )
+        with top_r1:
+            _render_copy_and_print_buttons(title, saved_at, question, answer, used_data, uid)
+        with top_r2:
+            st.download_button(
+                "TXT",
+                data=txt_bytes,
+                file_name=f"{date_tag}_{safe_file}.txt",
+                mime="text/plain; charset=utf-8",
+                use_container_width=True,
+                key=f"dl_txt_{uid}",
+            )
+        with top_r3:
+            st.download_button(
+                "MD",
+                data=md_bytes,
+                file_name=f"{date_tag}_{safe_file}.md",
+                mime="text/markdown; charset=utf-8",
+                use_container_width=True,
+                key=f"dl_md_{uid}",
+            )
+
+        st.markdown(
+            f'<div style="background:#F8FAFC;border:1px solid #E2E8F0;border-left:3.5px solid #1E3A8A;'
+            f'border-radius:8px;padding:10px 14px;margin:8px 0 14px 0;">'
+            f'<div style="font-size:0.75rem;font-weight:800;color:#1E3A8A;margin-bottom:4px;">질문 내용</div>'
+            f'<div style="font-size:0.93rem;font-weight:600;color:#0F172A;white-space:pre-wrap;line-height:1.55;">'
+            f'{html_lib.escape(question)}</div></div>',
+            unsafe_allow_html=True,
+        )
+
+        st.markdown(
+            '<div style="font-size:0.78rem;font-weight:800;color:#0F766E;letter-spacing:0.04em;'
+            'text-transform:uppercase;margin-bottom:6px;">GEMINI AI 전문가 답변</div>',
+            unsafe_allow_html=True,
+        )
+        st.markdown(answer)
+
+
+# ==============================================================================
+# 4. 전체화면 '✨ 제미나이 AI 질의응답' 페이지 렌더러
+# ==============================================================================
+def render_ai_qa_page(
+    units: List[Dict[str, Any]],
+    metrics: Dict[str, Any],
+    sel_year: int,
+    sel_month: int,
+    active_script_url: str,
+    clear_caches_fn: Optional[Callable[[], None]] = None,
+) -> None:
+    st.markdown(
+        '<div class="page-sec-bar">'
+        '<span class="page-sec-title">✨ 제미나이 AI 질의응답</span>'
+        '<span class="page-sec-sub">임대차 법령 · 회기동 39가구 현황 자문 · 특약·세무·수리 전문가 리포트 · 구글 시트 누적 보관</span>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+    flash = st.session_state.pop("ai_qa_flash", "")
+    if flash:
+        st.success(flash)
+
+    # API 키 상태 점검 (미설정 시에도 앱이 죽지 않고 즉시 임시/영구 입력 지원)
+    api_key = kakao_mod.get_gemini_api_key()
+    if not api_key:
+        st.warning(
+            "GEMINI_API_KEY가 아직 Streamlit Secrets 또는 앱 설정에 등록되지 않았습니다. "
+            "아래에서 API 키를 입력·저장하면 즉시 AI 질의응답을 이용할 수 있습니다."
+        )
+        with st.expander("Gemini API 키 입력 / 저장", expanded=True):
+            inp_key = st.text_input(
+                "GEMINI_API_KEY",
+                type="password",
+                placeholder="AIza... 또는 AQ...",
+                key="ai_qa_key_input",
+            )
+            kc1, kc2 = st.columns(2)
+            with kc1:
+                if st.button("이번 세션에 적용", use_container_width=True, key="ai_qa_key_sess"):
+                    if inp_key.strip():
+                        st.session_state["temp_gemini_api_key"] = inp_key.strip()
+                        st.session_state["ai_qa_flash"] = "이번 세션에 Gemini API 키를 적용했습니다."
+                        st.rerun()
+            with kc2:
+                if st.button("앱 설정에 저장", type="primary", use_container_width=True, key="ai_qa_key_save"):
+                    if inp_key.strip():
+                        db.set_setting("gemini_api_key", inp_key.strip())
+                        st.session_state["temp_gemini_api_key"] = inp_key.strip()
+                        st.session_state["ai_qa_flash"] = "Gemini API 키를 앱 설정에 저장했습니다."
+                        st.rerun()
+
+    # 누적 저장된 질의응답 목록 불러오기 (최신순)
+    saved_records = db.list_ai_qa_records()
+    rec_by_id: Dict[str, Dict[str, Any]] = {
+        str(r.get("record_id") or ""): r for r in saved_records if r.get("record_id")
+    }
+    ordered_ids = [str(r.get("record_id") or "") for r in saved_records if r.get("record_id")]
+
+    NEW_MODE_TOKEN = "__NEW_QA__"
+    select_options = [NEW_MODE_TOKEN] + ordered_ids
+
+    # 세션 선택 상태 동기화
+    cur_sel = str(st.session_state.get("ai_qa_selected_id") or NEW_MODE_TOKEN)
+    if cur_sel not in select_options:
+        cur_sel = NEW_MODE_TOKEN
+        st.session_state["ai_qa_selected_id"] = NEW_MODE_TOKEN
+
+    def _fmt_option(opt_id: str) -> str:
+        if opt_id == NEW_MODE_TOKEN:
+            return f"── 새 질의응답 작성 (누적 보관 {len(ordered_ids)}건 · 선택 시 바로 열기) ──"
+        r = rec_by_id.get(opt_id, {})
+        dt_part = str(r.get("saved_at") or "")[:10] or "날짜없음"
+        ttl = str(r.get("title") or "제목 없음").strip()
+        return f"[{dt_part}] {ttl}"
+
+    # 상단 누적 이력 드롭다운 바
+    with st.container(border=True):
+        st.markdown(
+            '<div style="font-size:0.82rem;font-weight:800;color:#0F2942;margin-bottom:6px;">'
+            '📚 저장된 질의응답 이력 (구글 시트 AI질의응답 탭 연동 · 최신순)</div>',
+            unsafe_allow_html=True,
+        )
+        bar_c1, bar_c2, bar_c3 = st.columns([2.7, 0.95, 0.65])
+        with bar_c1:
+            picked_id = st.selectbox(
+                "저장된 질의응답 선택",
+                options=select_options,
+                index=select_options.index(cur_sel),
+                format_func=_fmt_option,
+                label_visibility="collapsed",
+                key="ai_qa_history_select",
+            )
+            if picked_id != cur_sel:
+                st.session_state["ai_qa_selected_id"] = picked_id
+                st.rerun()
+        with bar_c2:
+            if st.button("+ 새 질의응답 시작", type="primary" if cur_sel != NEW_MODE_TOKEN else "secondary", use_container_width=True, key="ai_qa_new_btn"):
+                st.session_state["ai_qa_selected_id"] = NEW_MODE_TOKEN
+                st.session_state.pop("ai_qa_draft", None)
+                st.session_state["ai_qa_question_input"] = ""
+                st.rerun()
+        with bar_c3:
+            if st.button(
+                "삭제",
+                disabled=(cur_sel == NEW_MODE_TOKEN),
+                use_container_width=True,
+                key="ai_qa_del_btn",
+            ):
+                if cur_sel != NEW_MODE_TOKEN:
+                    db.delete_ai_qa_record(cur_sel)
+                    sheet_msg = ""
+                    if active_script_url:
+                        ok_d, msg_d = sync_mod.delete_ai_qa_from_sheet(active_script_url, cur_sel)
+                        sheet_msg = f" ({msg_d})" if ok_d else f" (로컬 삭제 완료 · {msg_d})"
+                    st.cache_data.clear()
+                    if clear_caches_fn:
+                        clear_caches_fn()
+                    st.session_state["ai_qa_selected_id"] = NEW_MODE_TOKEN
+                    st.session_state["ai_qa_flash"] = f"선택한 질의응답 기록을 삭제했습니다.{sheet_msg}"
+                    st.rerun()
+
+    # ==========================================================================
+    # 모드 A: 저장된 질의응답 열람 (전체 폭 전문가 문서 카드)
+    # ==========================================================================
+    if cur_sel != NEW_MODE_TOKEN and cur_sel in rec_by_id:
+        rec = rec_by_id[cur_sel]
+        _render_report_card(
+            title=str(rec.get("title") or "제목 없음"),
+            saved_at=str(rec.get("saved_at") or ""),
+            question=str(rec.get("question") or ""),
+            answer=str(rec.get("answer") or ""),
+            used_data=str(rec.get("used_data") or "아니오"),
+            uid=f"saved_{cur_sel}",
+        )
+
+        # 저장된 기록 제목 수정 또는 이 질문으로 재질문하기 보조 바
+        with st.expander("제목 수정 또는 이 질문으로 다시 물어보기", expanded=False):
+            ed_c1, ed_c2, ed_c3 = st.columns([2.2, 0.9, 1.0])
+            with ed_c1:
+                edited_title = st.text_input(
+                    "제목 수정",
+                    value=str(rec.get("title") or ""),
+                    key=f"ai_qa_edit_title_{cur_sel}",
+                )
+            with ed_c2:
+                st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+                if st.button("제목 변경 저장", use_container_width=True, key=f"ai_qa_save_title_{cur_sel}"):
+                    new_t = edited_title.strip() or "제목 없음"
+                    updated_rec = db.upsert_ai_qa_record(
+                        {
+                            "record_id": cur_sel,
+                            "saved_at": rec.get("saved_at", ""),
+                            "title": new_t,
+                            "question": rec.get("question", ""),
+                            "answer": rec.get("answer", ""),
+                            "used_data": rec.get("used_data", "아니오"),
+                        }
+                    )
+                    if active_script_url:
+                        sync_mod.push_ai_qa_records_to_sheet(active_script_url, [updated_rec])
+                    st.cache_data.clear()
+                    if clear_caches_fn:
+                        clear_caches_fn()
+                    st.session_state["ai_qa_flash"] = f"제목을 '{new_t}'(으)로 수정했습니다."
+                    st.rerun()
+            with ed_c3:
+                st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+                if st.button("이 질문으로 재질문", use_container_width=True, key=f"ai_qa_reask_{cur_sel}"):
+                    st.session_state["ai_qa_question_input"] = str(rec.get("question") or "")
+                    st.session_state["ai_qa_selected_id"] = NEW_MODE_TOKEN
+                    st.session_state.pop("ai_qa_draft", None)
+                    st.rerun()
+        return
+
+    # ==========================================================================
+    # 모드 B: 새 질의응답 작성 + AI 답변 생성 + 제목 지정 누적 저장
+    # ==========================================================================
+    with st.container(border=True):
+        st.markdown(
+            '<div style="font-size:0.92rem;font-weight:800;color:#0F2942;margin-bottom:6px;">'
+            '질문 입력</div>',
+            unsafe_allow_html=True,
+        )
+
+        # 빠른 예시 질문 칩 (클릭 시 입력창에 자동 채움)
+        qp1, qp2, qp3 = st.columns(3)
+        with qp1:
+            if st.button("예시) 묵시적 갱신 vs 합의 연장", use_container_width=True, key="qa_ex_1"):
+                st.session_state["ai_qa_question_input"] = (
+                    "주택임대차보호법상 묵시적 갱신과 약식 문자 합의 연장의 법적 차이점(해지 통보 효력, "
+                    "계약갱신청구권 사용 여부, 임대차신고 의무)을 표로 정리하고 임대인 주의사항을 알려줘."
+                )
+                st.rerun()
+        with qp2:
+            if st.button("예시) 만기 임박 호실 우선 대응", use_container_width=True, key="qa_ex_2"):
+                st.session_state["ai_qa_question_input"] = (
+                    "현재 회기동 39가구 데이터를 기준으로 만기가 임박하거나 확인이 필요한 호실의 우선순위를 정리하고, "
+                    "임차인에게 보낼 재계약 협의 안내 문자 초안을 작성해 줘."
+                )
+                st.rerun()
+        with qp3:
+            if st.button("예시) 원상복구·퇴실 정산 특약", use_container_width=True, key="qa_ex_3"):
+                st.session_state["ai_qa_question_input"] = (
+                    "다가구 원룸/투룸 임대차 계약서에 꼭 넣어야 할 퇴실 청소비, 원상복구 범위, 중도퇴실 중개보수, "
+                    "반려동물·흡연 금지 특약 문구를 실무용으로 정리해 줘."
+                )
+                st.rerun()
+
+        question_text = st.text_area(
+            "질문 내용",
+            height=130,
+            placeholder=(
+                "예: B동 406호 묵시적 갱신과 합의 연장 차이 알려줘 / "
+                "회기동 39가구 중 임대차신고 미완료 호실과 과태료 주의사항 정리해 줘 / "
+                "임대소득세 신고 시 수선비 필요경비 처리 기준은?"
+            ),
+            label_visibility="collapsed",
+            key="ai_qa_question_input",
+        )
+
+        opt_l, opt_r = st.columns([1.8, 1.0])
+        with opt_l:
+            use_39_data = st.checkbox(
+                "현재 회기동 39가구 데이터 참고하여 답변 (보증금·만기·진행현황·수리내역 반영)",
+                value=True,
+                key="ai_qa_use_data",
+            )
+        with opt_r:
+            ask_clicked = st.button(
+                "✨ AI 답변 생성",
+                type="primary",
+                use_container_width=True,
+                key="ai_qa_generate_btn",
+            )
+
+    if ask_clicked:
+        q_clean = str(question_text or "").strip()
+        if not q_clean:
+            st.warning("질문 내용을 먼저 입력해 주세요.")
+        elif not api_key:
+            st.error("GEMINI_API_KEY가 설정되어 있지 않습니다. 상단에서 API 키를 입력한 뒤 다시 시도해 주세요.")
+        else:
+            ctx = (
+                build_hoegi_context_summary(units, metrics, sel_year, sel_month)
+                if use_39_data
+                else ""
+            )
+            with st.spinner("제미나이 AI가 전문가 리포트를 작성하고 있습니다..."):
+                ok, sug_title, ans_md, used_model, err_msg = ask_gemini_qa(
+                    question=q_clean,
+                    api_key=api_key,
+                    context_text=ctx,
+                )
+            if not ok:
+                st.error(err_msg)
+            else:
+                now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                st.session_state["ai_qa_draft"] = {
+                    "question": q_clean,
+                    "answer": ans_md,
+                    "suggested_title": sug_title,
+                    "used_data": "예" if use_39_data else "아니오",
+                    "generated_at": now_str,
+                    "model_name": used_model,
+                }
+                st.session_state["ai_qa_save_title_input"] = sug_title
+                st.rerun()
+
+    # 생성된 AI 답변 리포트 + 제목 지정 누적 저장 영역
+    draft = st.session_state.get("ai_qa_draft")
+    if isinstance(draft, dict) and draft.get("answer"):
+        _render_report_card(
+            title=str(draft.get("suggested_title") or "AI 답변 결과"),
+            saved_at=str(draft.get("generated_at") or ""),
+            question=str(draft.get("question") or ""),
+            answer=str(draft.get("answer") or ""),
+            used_data=str(draft.get("used_data") or "아니오"),
+            uid="draft_current",
+            model_name=str(draft.get("model_name") or ""),
+        )
+
+        # 바로 아래 제목 지정 누적 저장 박스
+        with st.container(border=True):
+            st.markdown(
+                '<div style="font-size:0.9rem;font-weight:800;color:#0F2942;margin-bottom:6px;">'
+                '💾 제목 지정 누적 저장 (구글 시트 AI질의응답 탭 자동 동기화)</div>',
+                unsafe_allow_html=True,
+            )
+            sv_c1, sv_c2 = st.columns([2.3, 1.0])
+            with sv_c1:
+                if "ai_qa_save_title_input" not in st.session_state:
+                    st.session_state["ai_qa_save_title_input"] = str(draft.get("suggested_title") or "")
+                save_title = st.text_input(
+                    "저장 제목 (AI 자동 추천 · 자유롭게 수정 가능)",
+                    key="ai_qa_save_title_input",
+                )
+            with sv_c2:
+                st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+                if st.button(
+                    "💾 이 제목으로 누적 저장",
+                    type="primary",
+                    use_container_width=True,
+                    key="ai_qa_commit_save_btn",
+                ):
+                    final_title = str(save_title or "").strip() or _fallback_title(draft.get("question", ""))
+                    saved_rec = db.upsert_ai_qa_record(
+                        {
+                            "saved_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                            "title": final_title,
+                            "question": draft.get("question", ""),
+                            "answer": draft.get("answer", ""),
+                            "used_data": draft.get("used_data", "아니오"),
+                        }
+                    )
+                    sheet_note = ""
+                    if active_script_url:
+                        with st.spinner("구글 시트 'AI질의응답' 탭에 저장 중..."):
+                            ok_s, msg_s = sync_mod.push_ai_qa_records_to_sheet(
+                                active_script_url, [saved_rec]
+                            )
+                        sheet_note = f" · {msg_s}" if ok_s else f" (로컬 저장 완료 · {msg_s})"
+                    st.cache_data.clear()
+                    if clear_caches_fn:
+                        clear_caches_fn()
+                    st.session_state.pop("ai_qa_draft", None)
+                    st.session_state["ai_qa_selected_id"] = str(saved_rec.get("record_id") or NEW_MODE_TOKEN)
+                    st.session_state["ai_qa_flash"] = f"'{final_title}' 제목으로 누적 저장 완료!{sheet_note}"
+                    st.rerun()
