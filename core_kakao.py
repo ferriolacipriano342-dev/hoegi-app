@@ -44,7 +44,7 @@ except Exception:
     ImageOps = None
     HAS_PIL = False
 
-KAKAO_VER = "8.2"
+KAKAO_VER = "8.3"
 
 GEMINI_MODEL_CANDIDATES = [
     "gemini-3.5-flash-lite",
@@ -954,3 +954,260 @@ def show_kakao_sync_dialog(
                     f'</div>',
                     unsafe_allow_html=True,
                 )
+
+
+# ==============================================================================
+# 6. 카톡방 진행 · 완료 현황 전용 모달 (호별 상세 진행내용 · 최근일 순)
+# ==============================================================================
+COMPLETED_PROGRESS_SET = {"문자합의완료", "계약서작성완료", "임대차신고완료"}
+
+
+def get_kakao_progress_room_groups(units: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """카톡방·재계약 진행중 또는 완료 이력이 있는 호실만 추출해 호별 최신일 순으로 묶어 반환합니다."""
+    all_rows = db.list_renewals()
+    if not all_rows:
+        return []
+
+    unit_lookup = {
+        (str(u["dong"]).strip(), str(u["room"]).replace("호", "").strip()): u
+        for u in units
+    }
+
+    # 전체 레코드를 최신일시 순으로 정렬
+    all_rows.sort(
+        key=lambda r: (
+            str(r.get("created_at") or ""),
+            str(r.get("new_start_date") or ""),
+            int(r.get("id") or 0),
+        ),
+        reverse=True,
+    )
+
+    grouped: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    for r in all_rows:
+        dong = str(r.get("dong") or "").strip()
+        room = str(r.get("room") or "").replace("호", "").strip()
+        if not dong or not room:
+            continue
+        grouped.setdefault((dong, room), []).append(r)
+
+    result: List[Dict[str, Any]] = []
+    for (dong, room), recs in grouped.items():
+        latest = recs[0]
+        matched = unit_lookup.get((dong, room)) or {}
+        prog = str(latest.get("progress_status") or "만기임박(협의전)").strip()
+        is_done = prog in COMPLETED_PROGRESS_SET
+        chk_txt = db.extract_needs_check(latest)
+        latest_dt = str(latest.get("created_at") or "")[:10] or "-"
+        tname = str(latest.get("tenant_name") or matched.get("tenant_name") or "").strip()
+
+        # [구분] 태그 파싱 (카톡진행기록용)
+        sms_raw = str(latest.get("sms_content") or "")
+        m_cat = re.search(r"\[구분\]\s*([^\n]+)", sms_raw)
+        cat_label = m_cat.group(1).strip() if m_cat else str(latest.get("contract_type") or "진행기록")
+
+        result.append(
+            {
+                "dong": dong,
+                "room": room,
+                "room_label": f"{dong} {room}호",
+                "tenant_name": tname,
+                "latest_date": latest_dt,
+                "latest_sort_key": (str(latest.get("created_at") or ""), int(latest.get("id") or 0)),
+                "progress_status": prog,
+                "is_done": is_done,
+                "category_label": cat_label,
+                "needs_check_text": chk_txt,
+                "records": recs,
+                "unit": matched,
+            }
+        )
+
+    # 최근일 순(내림차순) 정렬
+    result.sort(key=lambda x: x["latest_sort_key"], reverse=True)
+    return result
+
+
+def _format_detail_lines_html(rec: Dict[str, Any]) -> str:
+    sms = str(rec.get("sms_content") or "").strip()
+    lines_html: List[str] = []
+    if sms:
+        for raw_line in sms.splitlines():
+            ln = raw_line.strip()
+            if not ln:
+                continue
+            m = re.match(r"^\[([^\]]+)\]\s*(.+)$", ln)
+            if m:
+                k, v = m.group(1).strip(), m.group(2).strip()
+                k_color = "#B91C1C" if "확인필요" in k else "#334155"
+                lines_html.append(
+                    f'<div style="font-size:0.8rem; line-height:1.45; margin-top:2px;">'
+                    f'<span style="font-weight:800; color:{k_color};">[{html_lib.escape(k)}]</span> '
+                    f'<span style="color:#0F172A;">{html_lib.escape(v)}</span></div>'
+                )
+            else:
+                lines_html.append(
+                    f'<div style="font-size:0.8rem; color:#0F172A; line-height:1.45; margin-top:2px;">'
+                    f'{html_lib.escape(ln)}</div>'
+                )
+    else:
+        period_s = f"{rec.get('new_start_date') or '-'} ~ {rec.get('new_expiry_date') or '-'}"
+        fin_s = (
+            f"보증금 {db.format_manwon(rec.get('deposit', 0))} / "
+            f"월세 {db.format_manwon(rec.get('rent', 0))} / "
+            f"관리비 {db.format_manwon(rec.get('maintenance_fee', 0))}"
+        )
+        lines_html.append(
+            f'<div style="font-size:0.8rem; color:#0F172A; line-height:1.45;">'
+            f'<b>계약기간:</b> {html_lib.escape(period_s)} · <b>조건:</b> {html_lib.escape(fin_s)}</div>'
+        )
+    return "".join(lines_html)
+
+
+@st.dialog("카톡방 진행 · 완료 현황 (호별 최신순)", width="large")
+def show_kakao_progress_by_room_dialog(
+    units: List[Dict[str, Any]],
+    active_script_url: str,
+    clear_caches_fn: Optional[Callable[[], None]] = None,
+) -> None:
+    groups = get_kakao_progress_room_groups(units)
+    ongoing_cnt = sum(1 for g in groups if not g["is_done"])
+    done_cnt = sum(1 for g in groups if g["is_done"])
+    chk_cnt = sum(1 for g in groups if g["needs_check_text"])
+
+    st.markdown(
+        f'<div style="display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:8px; margin-bottom:10px;">'
+        f'<div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:8px 10px; text-align:center;">'
+        f'<div style="font-size:0.74rem; color:#64748B; font-weight:700;">전체 호실</div>'
+        f'<div style="font-size:1.15rem; color:#0F172A; font-weight:800;">{len(groups)}호</div></div>'
+        f'<div style="background:#EFF6FF; border:1px solid #BFDBFE; border-radius:8px; padding:8px 10px; text-align:center;">'
+        f'<div style="font-size:0.74rem; color:#1E40AF; font-weight:700;">진행중</div>'
+        f'<div style="font-size:1.15rem; color:#1D4ED8; font-weight:800;">{ongoing_cnt}호</div></div>'
+        f'<div style="background:#ECFDF5; border:1px solid #A7F3D0; border-radius:8px; padding:8px 10px; text-align:center;">'
+        f'<div style="font-size:0.74rem; color:#065F46; font-weight:700;">완료</div>'
+        f'<div style="font-size:1.15rem; color:#047857; font-weight:800;">{done_cnt}호</div></div>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+    if not groups:
+        st.info("아직 카톡방이나 재계약 관리에 등록된 진행·완료 내역이 없습니다.")
+        if st.button("카톡방 대화 업로드 열기", type="primary", use_container_width=True, key="kp_empty_open"):
+            st.session_state["active_dialog"] = "kakao_sync"
+            st.rerun()
+        return
+
+    flt_opts = [
+        f"전체 ({len(groups)}호)",
+        f"진행중 ({ongoing_cnt}호)",
+        f"완료 ({done_cnt}호)",
+        f"확인필요 ({chk_cnt}호)",
+    ]
+    sel_flt = st.radio(
+        "상태 필터",
+        flt_opts,
+        horizontal=True,
+        label_visibility="collapsed",
+        key="kp_dlg_filter",
+    )
+
+    shown = []
+    for g in groups:
+        if sel_flt.startswith("진행중") and g["is_done"]:
+            continue
+        if sel_flt.startswith("완료") and not g["is_done"]:
+            continue
+        if sel_flt.startswith("확인필요") and not g["needs_check_text"]:
+            continue
+        shown.append(g)
+
+    with st.container(height=440):
+        if not shown:
+            st.info("선택한 조건에 해당하는 호실이 없습니다.")
+        for g in shown:
+            dong = g["dong"]
+            room = g["room"]
+            is_done = g["is_done"]
+            accent = "#047857" if is_done else ("#DC2626" if g["needs_check_text"] else "#2563EB")
+            phase_badge = (
+                '<span style="background:#ECFDF5; color:#047857; border:1px solid #6EE7B7; '
+                'padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:800;">완료</span>'
+                if is_done
+                else '<span style="background:#EFF6FF; color:#1D4ED8; border:1px solid #93C5FD; '
+                'padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:800;">진행중</span>'
+            )
+            chk_badge = (
+                '<span style="background:#FEF2F2; color:#B91C1C; border:1px solid #FCA5A5; '
+                'padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:800;">확인필요</span>'
+                if g["needs_check_text"]
+                else ""
+            )
+
+            # 호별 상세 진행 타임라인 (최근일 순)
+            entries_html_parts: List[str] = []
+            for r_idx, rec in enumerate(g["records"]):
+                rec_dt = str(rec.get("created_at") or "")[:10] or "-"
+                rec_type = str(rec.get("contract_type") or "")
+                rec_prog = str(rec.get("progress_status") or "")
+                sep_style = "border-top:1px dashed #E2E8F0; margin-top:7px; padding-top:7px;" if r_idx > 0 else ""
+                entries_html_parts.append(
+                    f'<div style="{sep_style}">'
+                    f'<div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; '
+                    f'font-size:0.74rem; color:#64748B; margin-bottom:3px;">'
+                    f'<span><b>{html_lib.escape(rec_dt)}</b> · {html_lib.escape(rec_type)}</span>'
+                    f'<span style="font-weight:700; color:#334155;">상태: {html_lib.escape(rec_prog)}</span>'
+                    f'</div>'
+                    f'{_format_detail_lines_html(rec)}'
+                    f'</div>'
+                )
+
+            st.markdown(
+                f'<div style="background:#FFFFFF; border:1px solid #E2E8F0; border-left:3px solid {accent}; '
+                f'border-radius:10px; padding:11px 14px; margin-bottom:6px; box-shadow:0 1px 2px rgba(0,0,0,0.04);">'
+                f'<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; '
+                f'padding-bottom:7px; margin-bottom:7px; border-bottom:1px solid #F1F5F9;">'
+                f'<div><b style="font-size:0.96rem; color:#0F172A;">{html_lib.escape(g["room_label"])}</b> '
+                f'<span style="font-weight:700; color:#475569; font-size:0.9rem;">{html_lib.escape(g["tenant_name"])}</span> '
+                f'<span style="font-size:0.76rem; color:#64748B; margin-left:4px;">({html_lib.escape(g["category_label"])})</span></div>'
+                f'<div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">'
+                f'{phase_badge}{chk_badge}'
+                f'<span style="font-size:0.74rem; color:#64748B;">최근 {html_lib.escape(g["latest_date"])}</span>'
+                f'</div>'
+                f'</div>'
+                f'{"".join(entries_html_parts)}'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+
+            # 호실별 빠른 상태 변경 & 상세 화면 이동
+            ac1, ac2, ac3 = st.columns([1.8, 0.9, 1.1])
+            cur_p = g["progress_status"] if g["progress_status"] in db.RENEWAL_STATUS_OPTIONS else db.RENEWAL_STATUS_OPTIONS[0]
+            with ac1:
+                new_p = st.selectbox(
+                    "진행상태",
+                    db.RENEWAL_STATUS_OPTIONS,
+                    index=db.RENEWAL_STATUS_OPTIONS.index(cur_p),
+                    key=f"kp_st_{dong}_{room}",
+                    label_visibility="collapsed",
+                )
+            with ac2:
+                if st.button("상태 저장", key=f"kp_save_{dong}_{room}", use_container_width=True):
+                    latest_rec = dict(g["records"][0])
+                    latest_rec["progress_status"] = new_p
+                    saved = db.upsert_renewal(latest_rec)
+                    if active_script_url:
+                        sync_mod.push_renewal_records_to_sheet(active_script_url, [saved])
+                    st.cache_data.clear()
+                    if clear_caches_fn:
+                        clear_caches_fn()
+                    st.success(f"{g['room_label']} 상태가 [{new_p}](으)로 변경되었습니다.")
+                    st.rerun()
+            with ac3:
+                if st.button("호실 상세 이동", key=f"kp_jump_{dong}_{room}", type="primary", use_container_width=True):
+                    st.session_state["renewal_selected_dong"] = dong
+                    st.session_state["renewal_selected_room"] = room
+                    st.session_state["sidebar_view"] = "renewal"
+                    st.session_state["fullscreen_ref"] = None
+                    st.session_state["active_dialog"] = None
+                    st.rerun()
+

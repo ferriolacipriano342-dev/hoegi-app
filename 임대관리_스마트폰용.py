@@ -25,7 +25,7 @@ import core_sync as sync_mod
 if (
     getattr(sync_mod, "SYNC_VER", "") != "8.0"
     or getattr(renewals_mod, "RENEWALS_VER", "") != "8.1"
-    or getattr(kakao_mod, "KAKAO_VER", "") != "8.2"
+    or getattr(kakao_mod, "KAKAO_VER", "") != "8.3"
 ):
     db = importlib.reload(db)
     sync_mod = importlib.reload(sync_mod)
@@ -1251,7 +1251,16 @@ with st.sidebar:
         st.session_state["sidebar_view"] = "renewal"
         st.rerun()
     if st.button(
-        "카톡방 대화내용",
+        "카톡방 진행·완료 현황",
+        type="secondary",
+        use_container_width=True,
+        key="nav_open_kakao_prog",
+    ):
+        st.session_state["fullscreen_ref"] = None
+        st.session_state["active_dialog"] = "kakao_progress"
+        st.rerun()
+    if st.button(
+        "카톡방 대화 업로드",
         type="secondary",
         use_container_width=True,
         key="nav_open_kakao",
@@ -1479,21 +1488,16 @@ elif fullscreen_ref == "small_tenant":
     refs_mod.render_small_tenant_fullscreen()
     st.stop()
 
-# 하위 호환: 기존 open_renewal_dialog 플래그도 active_dialog로 통합
+# 하위 호환: 기존 open_renewal_dialog 플래그는 카톡방 진행·완료 현황으로 연결
 if st.session_state.pop("open_renewal_dialog", False):
-    st.session_state["active_dialog"] = "expiring"
+    st.session_state["active_dialog"] = "kakao_progress"
 
-# 만기 90일 이내(D-90 ~ 만기초과) 호실 존재 시 첫 접속 1회 자동 팝업
-if (
-    expiring_90_units
-    and not st.session_state.get("renewal_dialog_auto_shown", False)
-    and st.session_state.get("active_dialog") is None
-):
-    st.session_state["renewal_dialog_auto_shown"] = True
-    st.session_state["active_dialog"] = "expiring"
+kakao_progress_groups = kakao_mod.get_kakao_progress_room_groups(units)
+kp_ongoing_cnt = sum(1 for g in kakao_progress_groups if not g["is_done"])
+kp_done_cnt = sum(1 for g in kakao_progress_groups if g["is_done"])
 
-# 6열 ERP 상단 액션 툴바 (기본 대시보드 | 카톡방 대화내용 | 최근 재계약 | 최근 신규계약 | 만기임박 현황 | 시트 새로고침)
-tb1, tb_kk, tb2, tb3, tb4, tb5 = st.columns([1.0, 1.1, 0.95, 1.0, 1.2, 0.95])
+# 심플 4열 ERP 상단 액션 툴바 (기본 대시보드 | 카톡방 진행·완료 현황 | 카톡방 대화 업로드 | 시트 새로고침)
+tb1, tb_prog, tb_kk, tb5 = st.columns([1.0, 1.65, 1.15, 0.95])
 with tb1:
     if st.button(
         "기본 대시보드",
@@ -1503,41 +1507,28 @@ with tb1:
     ):
         st.session_state["sidebar_view"] = "main"
         st.rerun()
+with tb_prog:
+    prog_btn_lbl = (
+        f"카톡방 진행·완료 현황 (진행 {kp_ongoing_cnt} · 완료 {kp_done_cnt})"
+        if kakao_progress_groups
+        else "카톡방 진행·완료 현황 (0건)"
+    )
+    if st.button(
+        prog_btn_lbl,
+        type="primary" if (active_view != "main" or bool(kakao_progress_groups)) else "secondary",
+        use_container_width=True,
+        key="erp_tb_kakao_progress",
+    ):
+        st.session_state["active_dialog"] = "kakao_progress"
+        st.rerun()
 with tb_kk:
     if st.button(
-        "카톡방 대화내용",
+        "카톡방 대화 업로드",
         type="secondary",
         use_container_width=True,
         key="erp_tb_kakao",
     ):
         st.session_state["active_dialog"] = "kakao_sync"
-        st.rerun()
-with tb2:
-    if st.button(
-        "최근 재계약",
-        type="secondary",
-        use_container_width=True,
-        key="erp_tb_recent_rn",
-    ):
-        st.session_state["active_dialog"] = "recent_renewals"
-        st.rerun()
-with tb3:
-    if st.button(
-        "최근 신규계약",
-        type="secondary",
-        use_container_width=True,
-        key="erp_tb_recent_new",
-    ):
-        st.session_state["active_dialog"] = "recent_new"
-        st.rerun()
-with tb4:
-    if st.button(
-        f"만기임박 현황 ({len(expiring_90_units)}건)",
-        type="primary" if (expiring_90_units and active_view != "main") else "secondary",
-        use_container_width=True,
-        key="erp_tb_expiring",
-    ):
-        st.session_state["active_dialog"] = "expiring"
         st.rerun()
 with tb5:
     if st.button(
@@ -1565,22 +1556,13 @@ if _m_flash:
 
 # 단일 모달 디스패치 (한 번에 하나의 @st.dialog만 안전 실행)
 _dlg_to_open = st.session_state.get("active_dialog")
-if _dlg_to_open == "expiring":
+if _dlg_to_open == "kakao_progress":
     st.session_state["active_dialog"] = None
-    renewals_mod.show_renewal_status_dialog(
-        units,
-        active_script_url,
+    kakao_mod.show_kakao_progress_by_room_dialog(
+        units=units,
+        active_script_url=active_script_url,
         clear_caches_fn=_clear_broker_form_state,
     )
-elif _dlg_to_open == "recent_renewals":
-    st.session_state["active_dialog"] = None
-    renewals_mod.show_recent_renewals_dialog(
-        units,
-        active_script_url,
-    )
-elif _dlg_to_open == "recent_new":
-    st.session_state["active_dialog"] = None
-    renewals_mod.show_recent_new_contracts_dialog(units)
 elif _dlg_to_open == "kakao_sync":
     st.session_state["active_dialog"] = None
     kakao_mod.show_kakao_sync_dialog(
