@@ -1,5 +1,4 @@
 import datetime
-import hashlib
 import html as html_lib
 import json
 import re
@@ -22,7 +21,7 @@ except Exception:
     genai_types = None
     HAS_GENAI = False
 
-AI_QA_VER = "1.3"
+AI_QA_VER = "2.0"
 
 # 2026년 기준 안정적·고성능 모델 우선 순위 + 404/503/429 자동 폴백
 QA_MODEL_CANDIDATES = [
@@ -244,43 +243,439 @@ def _call_gemini_with_fallback(
         return False, "", "", f"AI 호출 중 예외가 발생했습니다: {e}"
 
 
-def transcribe_audio_with_gemini(
-    audio_bytes: bytes,
-    mime_type: str,
-    api_key: str,
-) -> Tuple[bool, str, str, str]:
+def _render_realtime_voice_widget() -> None:
     """
-    녹음된 음성 바이트를 Gemini 멀티모달 모델로 전송해 한국어 질문 텍스트로 변환(STT)합니다.
-    반환: (ok, transcript_text, used_model, error_msg)
+    브라우저 내장 Web Speech API(SpeechRecognition / webkitSpeechRecognition) 기반
+    0초 지연 실시간 음성인식 위젯.
+    말하는 즉시 부모 문서의 Streamlit 질문 입력창(textarea)에 React native value setter + input 이벤트로 반영합니다.
     """
-    if not audio_bytes:
-        return False, "", "", "녹음된 음성 데이터가 비어 있습니다."
-    if not HAS_GENAI:
-        return False, "", "", "`google-genai` 패키지가 설치되어 있지 않습니다."
-    if not api_key:
-        return False, "", "", "GEMINI_API_KEY가 설정되어 있지 않아 음성 인식을 실행할 수 없습니다."
+    components.html(
+        """
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"/>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    font-family: 'Pretendard Variable', 'Pretendard', 'Noto Sans KR', -apple-system, BlinkMacSystemFont, 'Malgun Gothic', sans-serif;
+    overflow: hidden;
+  }
+  * { box-sizing: border-box; }
+  .voice-card {
+    background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%);
+    border: 1.5px solid #CBD5E1;
+    border-radius: 14px;
+    padding: 11px 14px;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .voice-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  @keyframes micPulseCoral {
+    0% {
+      box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.58), 0 4px 14px rgba(239, 68, 68, 0.34);
+    }
+    70% {
+      box-shadow: 0 0 0 12px rgba(239, 68, 68, 0), 0 4px 14px rgba(239, 68, 68, 0.34);
+    }
+    100% {
+      box-shadow: 0 0 0 0 rgba(239, 68, 68, 0), 0 4px 14px rgba(239, 68, 68, 0.34);
+    }
+  }
+  .mic-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    min-height: 48px;
+    padding: 0 20px;
+    border-radius: 9999px;
+    border: 1.5px solid rgba(212, 175, 55, 0.88);
+    background: linear-gradient(135deg, #1E3A8A 0%, #0F766E 100%);
+    color: #FFFFFF;
+    font-size: 14px;
+    font-weight: 800;
+    letter-spacing: -0.015em;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(30, 58, 138, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+    transition: transform 0.16s ease, box-shadow 0.18s ease, filter 0.16s ease, background 0.2s ease;
+    white-space: nowrap;
+  }
+  .mic-btn:hover {
+    transform: translateY(-1px) scale(1.015);
+    filter: brightness(1.08);
+    box-shadow: 0 6px 16px rgba(15, 118, 110, 0.34), 0 0 0 3px rgba(15, 118, 110, 0.14);
+  }
+  .mic-btn:active {
+    transform: scale(0.985);
+  }
+  .mic-btn.listening {
+    background: linear-gradient(135deg, #EF4444 0%, #DC2626 100%);
+    border-color: #FCA5A5;
+    animation: micPulseCoral 1.35s ease-out infinite;
+  }
+  .mic-btn.disabled {
+    background: #94A3B8;
+    border-color: #CBD5E1;
+    cursor: not-allowed;
+    box-shadow: none;
+    transform: none;
+  }
+  .mic-icon-wrap {
+    width: 30px;
+    height: 30px;
+    border-radius: 9999px;
+    background: rgba(255, 255, 255, 0.18);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .mic-icon-wrap svg {
+    width: 18px;
+    height: 18px;
+    fill: #FFFFFF;
+  }
+  .status-pill {
+    font-size: 12px;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 9999px;
+    background: #F1F5F9;
+    color: #475569;
+    border: 1px solid #E2E8F0;
+    white-space: nowrap;
+  }
+  .status-pill.live {
+    background: #FEF2F2;
+    color: #DC2626;
+    border-color: #FECACA;
+  }
+  .status-pill.done {
+    background: #ECFDF5;
+    color: #065F46;
+    border-color: #A7F3D0;
+  }
+  .status-pill.warn {
+    background: #FFFBEB;
+    color: #92400E;
+    border-color: #FDE68A;
+  }
+  .preview-bar {
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: #475569;
+    background: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 9px;
+    padding: 7px 11px;
+    min-height: 34px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .preview-bar.done {
+    background: #ECFDF5;
+    border-color: #A7F3D0;
+    color: #065F46;
+    font-weight: 700;
+  }
+  .preview-bar.warn {
+    background: #FFFBEB;
+    border-color: #FDE68A;
+    color: #92400E;
+    font-weight: 600;
+    white-space: normal;
+  }
+  .preview-final { color: #0F172A; font-weight: 700; }
+  .preview-interim { color: #2563EB; font-style: italic; font-weight: 600; }
+</style>
+</head>
+<body>
+  <div class="voice-card">
+    <div class="voice-top">
+      <button id="micToggleBtn" type="button" class="mic-btn">
+        <span class="mic-icon-wrap" id="micIconWrap">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3zm5-3a1 1 0 1 1 2 0 7 7 0 0 1-6 6.92V20h3a1 1 0 1 1 0 2H8a1 1 0 1 1 0-2h3v-2.08A7 7 0 0 1 5 11a1 1 0 1 1 2 0 5 5 0 0 0 10 0z"/>
+          </svg>
+        </span>
+        <span id="micBtnLabel">🎤 실시간 음성 입력 시작</span>
+      </button>
+      <span id="voiceStatusPill" class="status-pill">⚡ 0초 지연 · 브라우저 실시간 음성인식</span>
+    </div>
+    <div id="voicePreview" class="preview-bar">
+      마이크 버튼을 누르고 말씀하시면 아래 [질문 입력] 창에 실시간으로 자동 입력됩니다. (기존 글 뒤에 이어 붙여집니다)
+    </div>
+  </div>
 
-    clean_mime = str(mime_type or "audio/wav").split(";")[0].strip() or "audio/wav"
-    audio_part = genai_types.Part.from_bytes(data=audio_bytes, mime_type=clean_mime)
-    stt_prompt = (
-        "첨부된 음성 녹음을 자연스럽고 정확한 한국어 문장으로 받아 적어 주세요.\n"
-        "규칙:\n"
-        "- 화자가 말한 질문 내용만 그대로 출력하세요.\n"
-        "- 설명, 따옴표, 접두사(예: '음성 인식 결과:'), 부가 멘트는 절대 넣지 마세요.\n"
-        "- 들리는 말이 거의 없거나 무음이면 빈 문자열만 출력하세요."
+<script>
+(function() {
+  const btn = document.getElementById("micToggleBtn");
+  const btnLabel = document.getElementById("micBtnLabel");
+  const iconWrap = document.getElementById("micIconWrap");
+  const statusPill = document.getElementById("voiceStatusPill");
+  const preview = document.getElementById("voicePreview");
+
+  const MIC_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3zm5-3a1 1 0 1 1 2 0 7 7 0 0 1-6 6.92V20h3a1 1 0 1 1 0 2H8a1 1 0 1 1 0-2h3v-2.08A7 7 0 0 1 5 11a1 1 0 1 1 2 0 5 5 0 0 0 10 0z"/></svg>';
+  const STOP_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>';
+
+  let parentWin = null;
+  try {
+    if (window.parent && window.parent.document) {
+      parentWin = window.parent;
+    }
+  } catch (e) {
+    parentWin = null;
+  }
+
+  // 부모 창(Streamlit 앱) 컨텍스트의 SpeechRecognition 우선 사용 (iframe 마이크 권한 제약 회피)
+  const SpeechRec =
+    (parentWin && (parentWin.SpeechRecognition || parentWin.webkitSpeechRecognition)) ||
+    window.SpeechRecognition ||
+    window.webkitSpeechRecognition ||
+    null;
+
+  function findQuestionTextarea() {
+    const doc = parentWin ? parentWin.document : document;
+    if (!doc) return null;
+    return (
+      doc.querySelector('.st-key-ai_qa_question_input textarea') ||
+      doc.querySelector('textarea[aria-label="질문 내용"]') ||
+      doc.querySelector('textarea')
+    );
+  }
+
+  function syncFrameHeight() {
+    try {
+      if (window.frameElement) {
+        const h = Math.max(108, document.body.scrollHeight + 4);
+        window.frameElement.style.height = h + "px";
+      }
+    } catch (e) {}
+  }
+
+  function setTextareaValue(ta, nextVal, commitBlur) {
+    if (!ta) return false;
+    const win = parentWin || window;
+    const prevVal = ta.value;
+    if (commitBlur) {
+      try { ta.focus({ preventScroll: true }); } catch (e) {}
+    }
+    const proto = win.HTMLTextAreaElement ? win.HTMLTextAreaElement.prototype : HTMLTextAreaElement.prototype;
+    const desc = Object.getOwnPropertyDescriptor(proto, "value");
+    if (desc && desc.set) {
+      desc.set.call(ta, nextVal);
+    } else {
+      ta.value = nextVal;
+    }
+    if (ta._valueTracker) {
+      try { ta._valueTracker.setValue(prevVal); } catch (e) {}
+    }
+    ta.dispatchEvent(new win.Event("input", { bubbles: true }));
+    ta.dispatchEvent(new win.Event("change", { bubbles: true }));
+    if (commitBlur) {
+      // React 18 상태 배칭 반영 후 blur를 발생시켜 Streamlit 백엔드 세션에 즉시 커밋
+      setTimeout(function() {
+        try {
+          ta.setSelectionRange(nextVal.length, nextVal.length);
+          ta.blur();
+        } catch (e) {}
+      }, 80);
+    }
+    return true;
+  }
+
+  function joinSpeech(base, spoken) {
+    const b = (base || "").trimEnd();
+    const s = (spoken || "").trim();
+    if (!b) return s;
+    if (!s) return b;
+    return b + " " + s;
+  }
+
+  if (!SpeechRec) {
+    btn.classList.add("disabled");
+    btn.disabled = true;
+    btnLabel.textContent = "음성인식 미지원 브라우저";
+    statusPill.textContent = "브라우저 안내";
+    statusPill.className = "status-pill warn";
+    preview.className = "preview-bar warn";
+    preview.textContent = "현재 브라우저는 실시간 음성인식(Web Speech API)을 지원하지 않습니다. Chrome, Edge 또는 Android 브라우저를 이용하거나 아래 입력창에 직접 입력해 주세요.";
+    return;
+  }
+
+  let recognition = null;
+  let isListening = false;
+  let baseText = "";
+  let latestFinal = "";
+  let latestInterim = "";
+  let hadError = false;
+
+  function setIdleUI(doneMessage) {
+    isListening = false;
+    btn.classList.remove("listening");
+    iconWrap.innerHTML = MIC_SVG;
+    btnLabel.textContent = "🎤 실시간 음성 입력 시작";
+    if (doneMessage) {
+      statusPill.textContent = "✅ 입력창 반영 완료";
+      statusPill.className = "status-pill done";
+      preview.className = "preview-bar done";
+      preview.textContent = doneMessage;
+    } else if (!hadError) {
+      statusPill.textContent = "⚡ 0초 지연 · 브라우저 실시간 음성인식";
+      statusPill.className = "status-pill";
+      preview.className = "preview-bar";
+      preview.textContent = "마이크 버튼을 누르고 말씀하시면 아래 [질문 입력] 창에 실시간으로 자동 입력됩니다. (기존 글 뒤에 이어 붙여집니다)";
+    }
+  }
+
+  function setListeningUI() {
+    isListening = true;
+    hadError = false;
+    btn.classList.add("listening");
+    iconWrap.innerHTML = STOP_SVG;
+    btnLabel.textContent = "🔴 듣는 중... 말하는 즉시 입력됩니다 (클릭하여 중지)";
+    statusPill.textContent = "● 실시간 인식 중";
+    statusPill.className = "status-pill live";
+    preview.className = "preview-bar";
+    preview.innerHTML = '<span class="preview-interim">말씀해 주세요... 음성이 실시간으로 아래 입력창에 채워집니다.</span>';
+  }
+
+  function startListening() {
+    const ta = findQuestionTextarea();
+    baseText = ta ? ta.value : "";
+    latestFinal = "";
+    latestInterim = "";
+
+    try {
+      recognition = new SpeechRec();
+      recognition.lang = "ko-KR";
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
+
+      recognition.onstart = function() {
+        setListeningUI();
+      };
+
+      recognition.onresult = function(event) {
+        let fin = "";
+        let intr = "";
+        for (let i = 0; i < event.results.length; i++) {
+          const seg = (event.results[i][0] && event.results[i][0].transcript) ? event.results[i][0].transcript : "";
+          if (event.results[i].isFinal) {
+            fin += (fin && seg ? " " : "") + seg.trim();
+          } else {
+            intr += seg;
+          }
+        }
+        latestFinal = fin.trim();
+        latestInterim = intr.trim();
+
+        const liveSpoken = [latestFinal, latestInterim].filter(Boolean).join(" ");
+        const combined = joinSpeech(baseText, liveSpoken);
+        const curTa = findQuestionTextarea();
+        if (curTa) {
+          setTextareaValue(curTa, combined, false);
+        }
+
+        preview.className = "preview-bar";
+        preview.innerHTML = "";
+        if (latestFinal) {
+          const spF = document.createElement("span");
+          spF.className = "preview-final";
+          spF.textContent = latestFinal + (latestInterim ? " " : "");
+          preview.appendChild(spF);
+        }
+        if (latestInterim) {
+          const spI = document.createElement("span");
+          spI.className = "preview-interim";
+          spI.textContent = latestInterim;
+          preview.appendChild(spI);
+        }
+      };
+
+      recognition.onerror = function(event) {
+        hadError = true;
+        const code = event && event.error ? event.error : "unknown";
+        let msg = "음성 인식 중 오류가 발생했습니다 (" + code + ").";
+        if (code === "not-allowed" || code === "service-not-allowed") {
+          msg = "마이크 사용 권한이 차단되었습니다. 브라우저 주소창 왼쪽의 마이크 권한을 '허용'으로 변경해 주세요.";
+        } else if (code === "no-speech") {
+          msg = "음성이 감지되지 않았습니다. 마이크 가까이에서 다시 말씀해 주세요.";
+        } else if (code === "audio-capture") {
+          msg = "마이크 장치를 찾을 수 없습니다. 마이크 연결 상태를 확인해 주세요.";
+        } else if (code === "aborted") {
+          hadError = false;
+          return;
+        }
+        statusPill.textContent = "마이크 확인 필요";
+        statusPill.className = "status-pill warn";
+        preview.className = "preview-bar warn";
+        preview.textContent = msg;
+      };
+
+      recognition.onend = function() {
+        const finalSpoken = [latestFinal, latestInterim].filter(Boolean).join(" ").trim();
+        if (finalSpoken) {
+          const curTa = findQuestionTextarea();
+          if (curTa) {
+            setTextareaValue(curTa, joinSpeech(baseText, finalSpoken), true);
+          }
+          setIdleUI("✅ 음성 입력 완료 — 아래 입력창을 확인·수정한 뒤 [✨ AI 답변 생성] 버튼을 눌러 전송하세요.");
+        } else {
+          setIdleUI("");
+        }
+      };
+
+      recognition.start();
+    } catch (err) {
+      hadError = true;
+      statusPill.textContent = "시작 실패";
+      statusPill.className = "status-pill warn";
+      preview.className = "preview-bar warn";
+      preview.textContent = "실시간 음성인식을 시작할 수 없습니다. Chrome/Edge 브라우저에서 마이크 권한을 확인해 주세요.";
+      setIdleUI("");
+    }
+  }
+
+  function stopListening() {
+    if (recognition && isListening) {
+      try { recognition.stop(); } catch (e) {}
+    }
+  }
+
+  btn.addEventListener("click", function() {
+    if (isListening) {
+      stopListening();
+    } else {
+      startListening();
+    }
+  });
+
+  syncFrameHeight();
+  window.addEventListener("resize", syncFrameHeight);
+})();
+</script>
+</body>
+</html>
+        """,
+        height=120,
     )
-    ok, raw_txt, used_model, err = _call_gemini_with_fallback(
-        api_key=api_key,
-        contents=[stt_prompt, audio_part],
-        system_instruction=None,
-        temperature=0.0,
-    )
-    if not ok:
-        return False, "", used_model, err
-    cleaned = raw_txt.strip().strip('"').strip("'").strip()
-    if not cleaned:
-        return False, "", used_model, "음성에서 질문 내용을 인식하지 못했습니다. 마이크 가까이에서 다시 말씀해 주세요."
-    return True, cleaned, used_model, ""
 
 
 def ask_gemini_qa(
@@ -756,7 +1151,6 @@ def render_ai_qa_page(
                 st.session_state["ai_qa_selected_id"] = NEW_MODE_TOKEN
                 st.session_state.pop("ai_qa_draft", None)
                 st.session_state["ai_qa_question_input"] = ""
-                st.session_state["ai_qa_voice_done_banner"] = False
                 st.rerun()
         with bar_c3:
             if st.button(
@@ -861,55 +1255,15 @@ def render_ai_qa_page(
                     unsafe_allow_html=True,
                 )
 
-        # 2) 마이크 음성 입력 (st.audio_input + Gemini STT + MD5 해시 중복 방지 · 2단계 확인 후 전송)
-        if hasattr(st, "audio_input"):
-            st.markdown(
-                '<div style="border-top:1px dashed #E2E8F0;margin:6px 0 10px 0;"></div>',
-                unsafe_allow_html=True,
-            )
-            mic_c1, mic_c2 = st.columns([1.65, 1.0])
-            with mic_c1:
-                audio_val = st.audio_input("🎤 마이크로 질문 말하기", key="ai_qa_audio_input")
-            with mic_c2:
-                st.markdown(
-                    '<div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:12px;'
-                    'padding:11px 13px;margin-top:24px;font-size:0.79rem;color:#334155;line-height:1.5;">'
-                    '<strong style="color:#0F2942;">음성 질문 2단계 진행</strong><br/>'
-                    '① 마이크를 눌러 질문 녹음 → 자동 텍스트 변환<br/>'
-                    '② 아래 입력창 확인·수정 후 <strong>[✨ AI 답변 생성]</strong> 클릭'
-                    '</div>',
-                    unsafe_allow_html=True,
-                )
-
-            if audio_val is None:
-                # 사용자가 녹음을 지우면 다음 녹음을 다시 받을 수 있게 해시 초기화
-                if st.session_state.get("ai_qa_last_audio_hash"):
-                    st.session_state["ai_qa_last_audio_hash"] = ""
-            else:
-                audio_bytes = audio_val.getvalue()
-                if audio_bytes:
-                    audio_hash = hashlib.md5(audio_bytes).hexdigest()
-                    if audio_hash != st.session_state.get("ai_qa_last_audio_hash", ""):
-                        st.session_state["ai_qa_last_audio_hash"] = audio_hash
-                        if not api_key:
-                            st.error("GEMINI_API_KEY가 설정되어 있지 않아 음성 인식을 실행할 수 없습니다.")
-                        else:
-                            audio_mime = getattr(audio_val, "type", None) or "audio/wav"
-                            with st.spinner("🎤 음성을 한국어 텍스트로 변환하는 중입니다..."):
-                                ok_stt, transcript, _, err_stt = transcribe_audio_with_gemini(
-                                    audio_bytes=audio_bytes,
-                                    mime_type=audio_mime,
-                                    api_key=api_key,
-                                )
-                            if not ok_stt:
-                                st.error(err_stt)
-                            else:
-                                st.session_state["ai_qa_question_input"] = transcript
-                                st.session_state["ai_qa_voice_done_banner"] = True
-                                st.rerun()
+        # 2) 브라우저 내장 Web Speech API 실시간 음성인식 (0초 지연 · 말하는 즉시 아래 입력창에 반영)
+        st.markdown(
+            '<div style="border-top:1px dashed #E2E8F0;margin:6px 0 8px 0;"></div>',
+            unsafe_allow_html=True,
+        )
+        _render_realtime_voice_widget()
 
         st.markdown(
-            '<div style="font-size:0.88rem;font-weight:800;color:#0F2942;margin:10px 0 6px 0;">'
+            '<div style="font-size:0.88rem;font-weight:800;color:#0F2942;margin:4px 0 6px 0;">'
             '질문 입력</div>',
             unsafe_allow_html=True,
         )
@@ -923,7 +1277,6 @@ def render_ai_qa_page(
                         "주택임대차보호법상 묵시적 갱신과 약식 문자 합의 연장의 법적 차이점(해지 통보 효력, "
                         "계약갱신청구권 사용 여부, 임대차신고 의무)을 표로 정리하고 임대인 주의사항을 알려줘."
                     )
-                    st.session_state["ai_qa_voice_done_banner"] = False
                     st.rerun()
             with qp2:
                 if st.button("예시) 만기 임박 호실 우선 대응", use_container_width=True, key="qa_ex_h2"):
@@ -931,7 +1284,6 @@ def render_ai_qa_page(
                         "현재 회기동 39가구 데이터를 기준으로 만기가 임박하거나 확인이 필요한 호실의 우선순위를 정리하고, "
                         "임차인에게 보낼 재계약 협의 안내 문자 초안을 작성해 줘."
                     )
-                    st.session_state["ai_qa_voice_done_banner"] = False
                     st.rerun()
             with qp3:
                 if st.button("예시) 원상복구·퇴실 정산 특약", use_container_width=True, key="qa_ex_h3"):
@@ -939,7 +1291,6 @@ def render_ai_qa_page(
                         "다가구 원룸/투룸 임대차 계약서에 꼭 넣어야 할 퇴실 청소비, 원상복구 범위, 중도퇴실 중개보수, "
                         "반려동물·흡연 금지 특약 문구를 실무용으로 정리해 줘."
                     )
-                    st.session_state["ai_qa_voice_done_banner"] = False
                     st.rerun()
             ph_text = (
                 "회기동 39가구 현황과 연계해 질문하세요 (예: B동 406호 연장 조건 검토, "
@@ -952,7 +1303,6 @@ def render_ai_qa_page(
                         "대한민국 헌법 제23조 사유재산권의 보장과 공공복리에 의한 제한 요건, "
                         "정당한 보상의 원칙을 핵심 개념 중심으로 알기 쉽게 정리해 줘."
                     )
-                    st.session_state["ai_qa_voice_done_banner"] = False
                     st.rerun()
             with qp2:
                 if st.button("예시) 중장년 건강·혈압 관리", use_container_width=True, key="qa_ex_g2"):
@@ -960,7 +1310,6 @@ def render_ai_qa_page(
                         "혈압과 혈당을 함께 안정적으로 관리하기 위한 식단·운동·수면 실천 수칙을 "
                         "하루 루틴 표로 알기 쉽게 정리해 줘."
                     )
-                    st.session_state["ai_qa_voice_done_banner"] = False
                     st.rerun()
             with qp3:
                 if st.button("예시) 최신 AI 도구 활용법", use_container_width=True, key="qa_ex_g3"):
@@ -968,15 +1317,11 @@ def render_ai_qa_page(
                         "일상 업무에서 생성형 AI를 활용해 문서 요약, 일정 정리, 이메일 작성을 "
                         "효율적으로 자동화하는 핵심 팁을 알려줘."
                     )
-                    st.session_state["ai_qa_voice_done_banner"] = False
                     st.rerun()
             ph_text = (
                 "일반 Gemini처럼 무엇이든 자유롭게 질문하세요 (법률·역사·건강·IT·경제·생활 등 / "
                 "위 체크박스를 선택하면 회기동 39가구 데이터와 연동해 답변합니다)"
             )
-
-        if st.session_state.get("ai_qa_voice_done_banner"):
-            st.success("✅ 음성 변환 완료 — 아래 텍스트를 확인·수정한 뒤 [✨ AI 답변 생성] 버튼을 눌러 전송하세요.")
 
         question_text = st.text_area(
             "질문 내용",
@@ -1002,7 +1347,6 @@ def render_ai_qa_page(
             )
 
     if ask_clicked:
-        st.session_state["ai_qa_voice_done_banner"] = False
         q_clean = str(question_text or "").strip()
         if not q_clean:
             st.warning("질문 내용을 먼저 입력해 주세요.")

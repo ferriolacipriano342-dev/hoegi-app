@@ -27,7 +27,7 @@ if (
     getattr(sync_mod, "SYNC_VER", "") != "9.0"
     or getattr(renewals_mod, "RENEWALS_VER", "") != "9.0"
     or getattr(kakao_mod, "KAKAO_VER", "") != "9.2"
-    or getattr(ai_qa_mod, "AI_QA_VER", "") != "1.3"
+    or getattr(ai_qa_mod, "AI_QA_VER", "") != "2.0"
 ):
     db = importlib.reload(db)
     sync_mod = importlib.reload(sync_mod)
@@ -1394,98 +1394,6 @@ st.markdown(
             padding: 6px 11px;
             border-radius: 6px;
             margin: 10px 0 8px 0;
-        }}
-
-        /* ==============================================================
-           제미나이 AI 질의응답 — 대형 모던 마이크 음성 입력(stAudioInput) 커스텀
-           ============================================================== */
-        @keyframes micPulseCoral {{
-            0% {{
-                box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.58), 0 4px 14px rgba(239, 68, 68, 0.36);
-            }}
-            70% {{
-                box-shadow: 0 0 0 13px rgba(239, 68, 68, 0), 0 4px 14px rgba(239, 68, 68, 0.36);
-            }}
-            100% {{
-                box-shadow: 0 0 0 0 rgba(239, 68, 68, 0), 0 4px 14px rgba(239, 68, 68, 0.36);
-            }}
-        }}
-        [data-testid="stAudioInput"] > div:last-child {{
-            background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%) !important;
-            border: 1.5px solid #CBD5E1 !important;
-            border-radius: 14px !important;
-            min-height: 70px !important;
-            height: auto !important;
-            padding: 9px 14px !important;
-            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05) !important;
-            align-items: center !important;
-            gap: 12px !important;
-            overflow: visible !important;
-            transition: border-color 0.18s ease, box-shadow 0.18s ease !important;
-        }}
-        [data-testid="stAudioInput"] > div:last-child:hover {{
-            border-color: #94A3B8 !important;
-            box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08) !important;
-        }}
-        [data-testid="stAudioInput"] > div:last-child > div {{
-            overflow: visible !important;
-        }}
-        [data-testid="stAudioInput"] button[data-testid="stAudioInputActionButton"][aria-label="Record"] {{
-            width: 50px !important;
-            height: 50px !important;
-            min-width: 50px !important;
-            min-height: 50px !important;
-            padding: 0 !important;
-            border-radius: 9999px !important;
-            background: linear-gradient(135deg, #1E3A8A 0%, #0F766E 100%) !important;
-            border: 1.5px solid rgba(212, 175, 55, 0.85) !important;
-            color: #FFFFFF !important;
-            box-shadow: 0 4px 12px rgba(30, 58, 138, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.24) !important;
-            display: inline-flex !important;
-            align-items: center !important;
-            justify-content: center !important;
-            transition: transform 0.18s ease, box-shadow 0.18s ease, filter 0.18s ease !important;
-        }}
-        [data-testid="stAudioInput"] button[data-testid="stAudioInputActionButton"][aria-label="Record"]:hover {{
-            transform: scale(1.08) !important;
-            filter: brightness(1.08) !important;
-            box-shadow: 0 6px 16px rgba(15, 118, 110, 0.38), 0 0 0 3px rgba(15, 118, 110, 0.15) !important;
-        }}
-        [data-testid="stAudioInput"] button[data-testid="stAudioInputActionButton"][aria-label="Record"] svg {{
-            width: 24px !important;
-            height: 24px !important;
-            color: #FFFFFF !important;
-            fill: #FFFFFF !important;
-        }}
-        [data-testid="stAudioInput"] button[data-testid="stAudioInputActionButton"][aria-label="Stop recording"] {{
-            width: 50px !important;
-            height: 50px !important;
-            min-width: 50px !important;
-            min-height: 50px !important;
-            padding: 0 !important;
-            border-radius: 9999px !important;
-            background: linear-gradient(135deg, #EF4444 0%, #DC2626 100%) !important;
-            border: 2px solid #FCA5A5 !important;
-            color: #FFFFFF !important;
-            display: inline-flex !important;
-            align-items: center !important;
-            justify-content: center !important;
-            animation: micPulseCoral 1.4s ease-out infinite !important;
-            transition: transform 0.18s ease !important;
-        }}
-        [data-testid="stAudioInput"] button[data-testid="stAudioInputActionButton"][aria-label="Stop recording"]:hover {{
-            transform: scale(1.06) !important;
-        }}
-        [data-testid="stAudioInput"] button[data-testid="stAudioInputActionButton"][aria-label="Stop recording"] svg {{
-            width: 24px !important;
-            height: 24px !important;
-            color: #FFFFFF !important;
-            fill: #FFFFFF !important;
-        }}
-        [data-testid="stAudioInput"] [data-testid="stAudioInputWaveformTimeCode"] {{
-            font-weight: 700 !important;
-            color: #334155 !important;
-            font-size: 0.86rem !important;
         }}
     </style>
     """,
