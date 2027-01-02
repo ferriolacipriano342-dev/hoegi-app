@@ -28,7 +28,7 @@ if (
     getattr(sync_mod, "SYNC_VER", "") != "10.0"
     or getattr(renewals_mod, "RENEWALS_VER", "") != "9.0"
     or getattr(kakao_mod, "KAKAO_VER", "") != "10.0"
-    or getattr(ai_qa_mod, "AI_QA_VER", "") != "2.2"
+    or getattr(ai_qa_mod, "AI_QA_VER", "") != "2.3"
     or getattr(print_mod, "PRINT_VER", "") != "2.0"
 ):
     db = importlib.reload(db)
@@ -1550,7 +1550,11 @@ cur_fs = st.session_state.get("fullscreen_ref")
 
 
 def _go_page(page_key: str) -> None:
+    prev_page = st.session_state.get("current_page", "총괄 대시보드")
     target = "총괄 대시보드" if page_key in ("dashboard", "총괄 대시보드") else page_key
+    if target == "제미나이 AI 질의응답" and prev_page != "제미나이 AI 질의응답":
+        st.session_state["ai_qa_pending_select"] = "__NEW_QA__"
+        st.session_state.pop("ai_qa_last_error", None)
     st.session_state["fullscreen_ref"] = None
     st.session_state["active_dialog"] = None
     st.session_state["current_page"] = target

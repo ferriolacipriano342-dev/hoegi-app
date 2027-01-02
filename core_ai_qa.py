@@ -21,9 +21,10 @@ except Exception:
     genai_types = None
     HAS_GENAI = False
 
-AI_QA_VER = "2.2"
+AI_QA_VER = "2.3"
+NEW_MODE_TOKEN = "__NEW_QA__"
 
-# 2026년 기준 안정적·고성능 모델 우선 순위 + 404/503/429 자동 폴백
+# 최신 유효 모델 우선 순위 + 404/503/429 자동 폴백 (gemini-2.5-flash 포함)
 QA_MODEL_CANDIDATES = [
     "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
@@ -164,13 +165,41 @@ def _parse_title_and_answer(raw_text: str, question: str) -> Tuple[str, str]:
     return suggested_title, body
 
 
+def _extract_response_text(response: Any) -> str:
+    """google-genai 응답에서 안전하게 텍스트를 추출합니다."""
+    if response is None:
+        return ""
+    try:
+        txt = getattr(response, "text", None)
+        if txt and str(txt).strip():
+            return str(txt).strip()
+    except Exception:
+        pass
+    try:
+        cands = getattr(response, "candidates", None) or []
+        parts_out: List[str] = []
+        for cand in cands:
+            content = getattr(cand, "content", None)
+            parts = getattr(content, "parts", None) or []
+            for p in parts:
+                pt = getattr(p, "text", None)
+                if pt:
+                    parts_out.append(str(pt))
+        joined = "\n".join(parts_out).strip()
+        if joined:
+            return joined
+    except Exception:
+        pass
+    return ""
+
+
 def _call_gemini_with_fallback(
     api_key: str,
     contents: Any,
     system_instruction: Optional[str] = None,
     temperature: float = 0.3,
 ) -> Tuple[bool, str, str, str]:
-    """Gemini 모델 후보군을 순회하며 404/503/429 자동 재시도·폴백 호출합니다."""
+    """Gemini 모델 후보군을 순회하며 404/503/429 자동 재시도·폴백 호출하고 오류 원인을 명확히 반환합니다."""
     if not HAS_GENAI:
         return (
             False,
@@ -178,7 +207,7 @@ def _call_gemini_with_fallback(
             "",
             "`google-genai` 패키지가 설치되어 있지 않습니다. `requirements.txt`를 확인해 주세요.",
         )
-    if not api_key:
+    if not str(api_key or "").strip():
         return (
             False,
             "",
@@ -186,8 +215,14 @@ def _call_gemini_with_fallback(
             "GEMINI_API_KEY가 설정되어 있지 않습니다. 상단 안내에 따라 API 키를 입력·저장해 주세요.",
         )
     try:
-        client = genai.Client(api_key=api_key)
+        try:
+            http_opts = genai_types.HttpOptions(timeout=60000)
+            client = genai.Client(api_key=api_key.strip(), http_options=http_opts)
+        except Exception:
+            client = genai.Client(api_key=api_key.strip())
+
         last_err: Optional[Exception] = None
+        attempted_errors: List[str] = []
         response = None
         used_model = ""
 
@@ -209,38 +244,81 @@ def _call_gemini_with_fallback(
                 except Exception as model_err:
                     last_err = model_err
                     err_str = str(model_err)
-                    if "404" in err_str or "NOT_FOUND" in err_str:
+                    err_low = err_str.lower()
+                    if "api_key_invalid" in err_low or "401" in err_str or "403" in err_str or "permission_denied" in err_low:
+                        return (
+                            False,
+                            "",
+                            model_name,
+                            f"GEMINI_API_KEY가 유효하지 않거나 권한이 부족합니다. API 키를 다시 확인해 주세요. (상세: {err_str[:220]})",
+                        )
+                    if "404" in err_str or "not_found" in err_low or "not found" in err_low:
+                        attempted_errors.append(f"{model_name}: 모델 미지원(404)")
                         break
                     if (
                         "503" in err_str
-                        or "UNAVAILABLE" in err_str
+                        or "unavailable" in err_low
                         or "429" in err_str
-                        or "RESOURCE_EXHAUSTED" in err_str
+                        or "resource_exhausted" in err_low
+                        or "quota" in err_low
                     ):
                         if attempt == 0:
                             time.sleep(1.2)
                             continue
+                        attempted_errors.append(f"{model_name}: 혼잡/할당량({err_str[:80]})")
                         break
-                    raise
+                    if "timeout" in err_low or "timed out" in err_low or "deadline" in err_low:
+                        attempted_errors.append(f"{model_name}: 응답 시간 초과")
+                        break
+                    attempted_errors.append(f"{model_name}: {err_str[:120]}")
+                    break
             if response is not None:
                 break
 
         if response is None:
             err_txt = str(last_err or "알 수 없는 오류")
-            if "503" in err_txt or "UNAVAILABLE" in err_txt:
-                return False, "", "", "Gemini AI 서버가 일시적으로 혼잡합니다(503). 10~20초 뒤 다시 시도해 주세요."
-            if "429" in err_txt or "RESOURCE_EXHAUSTED" in err_txt:
-                return False, "", "", "Gemini API 호출 한도에 일시 도달했습니다(429). 잠시 후 다시 시도해 주세요."
-            if "API_KEY_INVALID" in err_txt or "401" in err_txt or "403" in err_txt:
-                return False, "", "", "GEMINI_API_KEY가 유효하지 않거나 권한이 부족합니다. API 키를 다시 확인해 주세요."
-            return False, "", "", f"Gemini AI 호출 오류: {err_txt}"
+            err_low = err_txt.lower()
+            if "429" in err_txt or "resource_exhausted" in err_low or "quota" in err_low:
+                return (
+                    False,
+                    "",
+                    "",
+                    f"Gemini API 할당량(요청 한도)을 초과했습니다(429). 잠시 후 다시 시도하거나 API 키 할당량을 확인해 주세요. (상세: {err_txt[:220]})",
+                )
+            if "503" in err_txt or "unavailable" in err_low:
+                return (
+                    False,
+                    "",
+                    "",
+                    f"Gemini AI 서버가 일시적으로 혼잡합니다(503). 10~20초 뒤 다시 시도해 주세요. (상세: {err_txt[:220]})",
+                )
+            if "404" in err_txt or "not_found" in err_low:
+                return (
+                    False,
+                    "",
+                    "",
+                    f"사용 가능한 Gemini 모델을 찾을 수 없습니다(404). 모델명 또는 API 권한을 확인해 주세요. (시도 내역: {' / '.join(attempted_errors[:3])})",
+                )
+            if "timeout" in err_low or "timed out" in err_low or "deadline" in err_low:
+                return (
+                    False,
+                    "",
+                    "",
+                    "네트워크 지연으로 Gemini AI 응답 시간이 초과되었습니다(60초). 잠시 후 다시 시도해 주세요.",
+                )
+            return False, "", "", f"Gemini AI 호출 오류: {err_txt[:300]}"
 
-        raw_text = str(getattr(response, "text", "") or "").strip()
+        raw_text = _extract_response_text(response)
         if not raw_text:
-            return False, "", used_model, "AI 응답이 비어 있습니다. 다시 시도해 주세요."
+            return (
+                False,
+                "",
+                used_model,
+                f"Gemini AI({used_model}) 응답 텍스트가 비어 있습니다. 질문을 조금 다르게 표현하거나 다시 시도해 주세요.",
+            )
         return True, raw_text, used_model, ""
     except Exception as e:
-        return False, "", "", f"AI 호출 중 예외가 발생했습니다: {e}"
+        return False, "", "", f"AI 호출 중 예기치 않은 오류가 발생했습니다: {e}"
 
 
 def _render_realtime_voice_widget() -> None:
@@ -1233,19 +1311,75 @@ def render_ai_qa_page(
         str(r.get("record_id") or ""): r for r in saved_records if r.get("record_id")
     }
     ordered_ids = [str(r.get("record_id") or "") for r in saved_records if r.get("record_id")]
-
-    NEW_MODE_TOKEN = "__NEW_QA__"
     select_options = [NEW_MODE_TOKEN] + ordered_ids
 
-    # 세션 선택 상태 동기화
-    cur_sel = str(st.session_state.get("ai_qa_selected_id") or NEW_MODE_TOKEN)
-    if cur_sel not in select_options:
-        cur_sel = NEW_MODE_TOKEN
+    # 위젯 생성 전 세션 상태 선반영 (위젯 키 충돌 없이 드롭다운·입력창·저장제목 안전 초기화)
+    pending_sel = st.session_state.pop("ai_qa_pending_select", None)
+    if pending_sel is not None:
+        st.session_state["ai_qa_history_select"] = (
+            pending_sel if pending_sel in select_options else NEW_MODE_TOKEN
+        )
+    if (
+        "ai_qa_history_select" not in st.session_state
+        or st.session_state["ai_qa_history_select"] not in select_options
+    ):
+        st.session_state["ai_qa_history_select"] = NEW_MODE_TOKEN
+
+    pending_q = st.session_state.pop("ai_qa_pending_question", None)
+    if pending_q is not None:
+        st.session_state["ai_qa_question_input"] = str(pending_q)
+    elif "ai_qa_question_input" not in st.session_state:
+        st.session_state["ai_qa_question_input"] = ""
+
+    pending_save_title = st.session_state.pop("ai_qa_pending_save_title", None)
+    if pending_save_title is not None:
+        if pending_save_title == "__CLEAR__":
+            st.session_state.pop("ai_qa_save_title_input", None)
+        else:
+            st.session_state["ai_qa_save_title_input"] = str(pending_save_title)
+
+    # 콜백 함수 (on_click에서 실행되므로 위젯 키를 오류·무시 없이 즉시 초기화 가능)
+    def _cb_reset_new_qa() -> None:
+        st.session_state["ai_qa_history_select"] = NEW_MODE_TOKEN
         st.session_state["ai_qa_selected_id"] = NEW_MODE_TOKEN
+        st.session_state["ai_qa_question_input"] = ""
+        st.session_state.pop("ai_qa_draft", None)
+        st.session_state.pop("ai_qa_save_title_input", None)
+        st.session_state.pop("ai_qa_last_error", None)
+
+    def _cb_apply_example(sample_q: str) -> None:
+        st.session_state["ai_qa_question_input"] = sample_q
+        st.session_state["ai_qa_history_select"] = NEW_MODE_TOKEN
+        st.session_state["ai_qa_selected_id"] = NEW_MODE_TOKEN
+        st.session_state.pop("ai_qa_last_error", None)
+
+    def _cb_reask_saved(saved_q: str) -> None:
+        st.session_state["ai_qa_question_input"] = saved_q
+        st.session_state["ai_qa_history_select"] = NEW_MODE_TOKEN
+        st.session_state["ai_qa_selected_id"] = NEW_MODE_TOKEN
+        st.session_state.pop("ai_qa_draft", None)
+        st.session_state.pop("ai_qa_last_error", None)
+
+    def _cb_delete_selected_qa() -> None:
+        target_id = str(st.session_state.get("ai_qa_history_select") or NEW_MODE_TOKEN)
+        if target_id == NEW_MODE_TOKEN:
+            return
+        db.delete_ai_qa_record(target_id)
+        sheet_msg = ""
+        if active_script_url:
+            ok_d, msg_d = sync_mod.delete_ai_qa_from_sheet(active_script_url, target_id)
+            sheet_msg = f" ({msg_d})" if ok_d else f" (로컬 삭제 완료 · {msg_d})"
+        st.cache_data.clear()
+        if clear_caches_fn:
+            clear_caches_fn()
+        st.session_state["ai_qa_history_select"] = NEW_MODE_TOKEN
+        st.session_state["ai_qa_selected_id"] = NEW_MODE_TOKEN
+        st.session_state.pop("ai_qa_last_error", None)
+        st.session_state["ai_qa_flash"] = f"선택한 질의응답 기록을 삭제했습니다.{sheet_msg}"
 
     def _fmt_option(opt_id: str) -> str:
         if opt_id == NEW_MODE_TOKEN:
-            return f"── 새 질의응답 작성 (누적 보관 {len(ordered_ids)}건 · 선택 시 바로 열기) ──"
+            return f"— 새 질의응답 작성 — (누적 보관 {len(ordered_ids)}건)"
         r = rec_by_id.get(opt_id, {})
         dt_part = str(r.get("saved_at") or "")[:10] or "날짜없음"
         ttl = str(r.get("title") or "제목 없음").strip()
@@ -1260,98 +1394,33 @@ def render_ai_qa_page(
         )
         bar_c1, bar_c2, bar_c3 = st.columns([2.35, 1.15, 0.58])
         with bar_c1:
-            picked_id = st.selectbox(
+            cur_sel = st.selectbox(
                 "저장된 질의응답 선택",
                 options=select_options,
-                index=select_options.index(cur_sel),
                 format_func=_fmt_option,
                 label_visibility="collapsed",
                 key="ai_qa_history_select",
             )
-            if picked_id != cur_sel:
-                st.session_state["ai_qa_selected_id"] = picked_id
-                st.rerun()
+            st.session_state["ai_qa_selected_id"] = cur_sel
         with bar_c2:
-            if st.button("+ 새 질의응답", type="primary" if cur_sel != NEW_MODE_TOKEN else "secondary", use_container_width=True, key="ai_qa_new_btn"):
-                st.session_state["ai_qa_selected_id"] = NEW_MODE_TOKEN
-                st.session_state.pop("ai_qa_draft", None)
-                st.session_state["ai_qa_question_input"] = ""
-                st.rerun()
+            st.button(
+                "+ 새 질의응답",
+                type="primary" if cur_sel != NEW_MODE_TOKEN else "secondary",
+                use_container_width=True,
+                key="ai_qa_new_btn",
+                on_click=_cb_reset_new_qa,
+            )
         with bar_c3:
-            if st.button(
+            st.button(
                 "삭제",
                 disabled=(cur_sel == NEW_MODE_TOKEN),
                 use_container_width=True,
                 key="ai_qa_del_btn",
-            ):
-                if cur_sel != NEW_MODE_TOKEN:
-                    db.delete_ai_qa_record(cur_sel)
-                    sheet_msg = ""
-                    if active_script_url:
-                        ok_d, msg_d = sync_mod.delete_ai_qa_from_sheet(active_script_url, cur_sel)
-                        sheet_msg = f" ({msg_d})" if ok_d else f" (로컬 삭제 완료 · {msg_d})"
-                    st.cache_data.clear()
-                    if clear_caches_fn:
-                        clear_caches_fn()
-                    st.session_state["ai_qa_selected_id"] = NEW_MODE_TOKEN
-                    st.session_state["ai_qa_flash"] = f"선택한 질의응답 기록을 삭제했습니다.{sheet_msg}"
-                    st.rerun()
+                on_click=_cb_delete_selected_qa,
+            )
 
     # ==========================================================================
-    # 모드 A: 저장된 질의응답 열람 (전체 폭 전문가 문서 카드)
-    # ==========================================================================
-    if cur_sel != NEW_MODE_TOKEN and cur_sel in rec_by_id:
-        rec = rec_by_id[cur_sel]
-        _render_report_card(
-            title=str(rec.get("title") or "제목 없음"),
-            saved_at=str(rec.get("saved_at") or ""),
-            question=str(rec.get("question") or ""),
-            answer=str(rec.get("answer") or ""),
-            used_data=str(rec.get("used_data") or "아니오"),
-            uid=f"saved_{cur_sel}",
-        )
-
-        # 저장된 기록 제목 수정 또는 이 질문으로 재질문하기 보조 바
-        with st.expander("제목 수정 또는 이 질문으로 다시 물어보기", expanded=False):
-            ed_c1, ed_c2, ed_c3 = st.columns([2.2, 0.9, 1.0])
-            with ed_c1:
-                edited_title = st.text_input(
-                    "제목 수정",
-                    value=str(rec.get("title") or ""),
-                    key=f"ai_qa_edit_title_{cur_sel}",
-                )
-            with ed_c2:
-                st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
-                if st.button("제목 변경 저장", use_container_width=True, key=f"ai_qa_save_title_{cur_sel}"):
-                    new_t = edited_title.strip() or "제목 없음"
-                    updated_rec = db.upsert_ai_qa_record(
-                        {
-                            "record_id": cur_sel,
-                            "saved_at": rec.get("saved_at", ""),
-                            "title": new_t,
-                            "question": rec.get("question", ""),
-                            "answer": rec.get("answer", ""),
-                            "used_data": rec.get("used_data", "아니오"),
-                        }
-                    )
-                    if active_script_url:
-                        sync_mod.push_ai_qa_records_to_sheet(active_script_url, [updated_rec])
-                    st.cache_data.clear()
-                    if clear_caches_fn:
-                        clear_caches_fn()
-                    st.session_state["ai_qa_flash"] = f"제목을 '{new_t}'(으)로 수정했습니다."
-                    st.rerun()
-            with ed_c3:
-                st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
-                if st.button("이 질문으로 재질문", use_container_width=True, key=f"ai_qa_reask_{cur_sel}"):
-                    st.session_state["ai_qa_question_input"] = str(rec.get("question") or "")
-                    st.session_state["ai_qa_selected_id"] = NEW_MODE_TOKEN
-                    st.session_state.pop("ai_qa_draft", None)
-                    st.rerun()
-        return
-
-    # ==========================================================================
-    # 모드 B: 새 질의응답 작성 + 마이크 음성 입력 + AI 답변 생성 + 제목 지정 누적 저장
+    # 상시 표시 영역: 질문 입력창 · 실시간 마이크 · ✨ AI 답변 생성 (과거 이력 선택 시에도 숨김 없음)
     # ==========================================================================
     with st.container(border=True):
         # 1) AI 모드 선택 (기본값 False = 순수 일반 모드, 체크 시 회기동 39가구 연동 모드)
@@ -1393,56 +1462,80 @@ def render_ai_qa_page(
             unsafe_allow_html=True,
         )
 
-        # 모드별 빠른 예시 질문 칩 (클릭 시 입력창에 자동 채움)
+        # 모드별 빠른 예시 질문 칩 (on_click 콜백으로 즉시 채움 + 새 질의 모드로 전환)
         qp1, qp2, qp3 = st.columns(3)
         if use_39_data:
             with qp1:
-                if st.button("예시) 묵시적 갱신 vs 합의 연장", use_container_width=True, key="qa_ex_h1"):
-                    st.session_state["ai_qa_question_input"] = (
+                st.button(
+                    "예시) 묵시적 갱신 vs 합의 연장",
+                    use_container_width=True,
+                    key="qa_ex_h1",
+                    on_click=_cb_apply_example,
+                    args=(
                         "주택임대차보호법상 묵시적 갱신과 약식 문자 합의 연장의 법적 차이점(해지 통보 효력, "
-                        "계약갱신청구권 사용 여부, 임대차신고 의무)을 표로 정리하고 임대인 주의사항을 알려줘."
-                    )
-                    st.rerun()
+                        "계약갱신청구권 사용 여부, 임대차신고 의무)을 표로 정리하고 임대인 주의사항을 알려줘.",
+                    ),
+                )
             with qp2:
-                if st.button("예시) 만기 임박 호실 우선 대응", use_container_width=True, key="qa_ex_h2"):
-                    st.session_state["ai_qa_question_input"] = (
+                st.button(
+                    "예시) 만기 임박 호실 우선 대응",
+                    use_container_width=True,
+                    key="qa_ex_h2",
+                    on_click=_cb_apply_example,
+                    args=(
                         "현재 회기동 39가구 데이터를 기준으로 만기가 임박하거나 확인이 필요한 호실의 우선순위를 정리하고, "
-                        "임차인에게 보낼 재계약 협의 안내 문자 초안을 작성해 줘."
-                    )
-                    st.rerun()
+                        "임차인에게 보낼 재계약 협의 안내 문자 초안을 작성해 줘.",
+                    ),
+                )
             with qp3:
-                if st.button("예시) 원상복구·퇴실 정산 특약", use_container_width=True, key="qa_ex_h3"):
-                    st.session_state["ai_qa_question_input"] = (
+                st.button(
+                    "예시) 원상복구·퇴실 정산 특약",
+                    use_container_width=True,
+                    key="qa_ex_h3",
+                    on_click=_cb_apply_example,
+                    args=(
                         "다가구 원룸/투룸 임대차 계약서에 꼭 넣어야 할 퇴실 청소비, 원상복구 범위, 중도퇴실 중개보수, "
-                        "반려동물·흡연 금지 특약 문구를 실무용으로 정리해 줘."
-                    )
-                    st.rerun()
+                        "반려동물·흡연 금지 특약 문구를 실무용으로 정리해 줘.",
+                    ),
+                )
             ph_text = (
                 "회기동 39가구 현황과 연계해 질문하세요 (예: B동 406호 연장 조건 검토, "
                 "임대차신고 미완료 호실 대응 방안, 수리비 세무 처리 기준 등)"
             )
         else:
             with qp1:
-                if st.button("예시) 헌법상 사유재산권과 한계", use_container_width=True, key="qa_ex_g1"):
-                    st.session_state["ai_qa_question_input"] = (
+                st.button(
+                    "예시) 헌법상 사유재산권과 한계",
+                    use_container_width=True,
+                    key="qa_ex_g1",
+                    on_click=_cb_apply_example,
+                    args=(
                         "대한민국 헌법 제23조 사유재산권의 보장과 공공복리에 의한 제한 요건, "
-                        "정당한 보상의 원칙을 핵심 개념 중심으로 알기 쉽게 정리해 줘."
-                    )
-                    st.rerun()
+                        "정당한 보상의 원칙을 핵심 개념 중심으로 알기 쉽게 정리해 줘.",
+                    ),
+                )
             with qp2:
-                if st.button("예시) 중장년 건강·혈압 관리", use_container_width=True, key="qa_ex_g2"):
-                    st.session_state["ai_qa_question_input"] = (
+                st.button(
+                    "예시) 중장년 건강·혈압 관리",
+                    use_container_width=True,
+                    key="qa_ex_g2",
+                    on_click=_cb_apply_example,
+                    args=(
                         "혈압과 혈당을 함께 안정적으로 관리하기 위한 식단·운동·수면 실천 수칙을 "
-                        "하루 루틴 표로 알기 쉽게 정리해 줘."
-                    )
-                    st.rerun()
+                        "하루 루틴 표로 알기 쉽게 정리해 줘.",
+                    ),
+                )
             with qp3:
-                if st.button("예시) 최신 AI 도구 활용법", use_container_width=True, key="qa_ex_g3"):
-                    st.session_state["ai_qa_question_input"] = (
+                st.button(
+                    "예시) 최신 AI 도구 활용법",
+                    use_container_width=True,
+                    key="qa_ex_g3",
+                    on_click=_cb_apply_example,
+                    args=(
                         "일상 업무에서 생성형 AI를 활용해 문서 요약, 일정 정리, 이메일 작성을 "
-                        "효율적으로 자동화하는 핵심 팁을 알려줘."
-                    )
-                    st.rerun()
+                        "효율적으로 자동화하는 핵심 팁을 알려줘.",
+                    ),
+                )
             ph_text = (
                 "일반 Gemini처럼 무엇이든 자유롭게 질문하세요 (법률·역사·건강·IT·경제·생활 등 / "
                 "위 체크박스를 선택하면 회기동 39가구 데이터와 연동해 답변합니다)"
@@ -1472,26 +1565,37 @@ def render_ai_qa_page(
             )
 
     if ask_clicked:
+        st.session_state.pop("ai_qa_last_error", None)
         q_clean = str(question_text or "").strip()
         if not q_clean:
             st.warning("질문 내용을 먼저 입력해 주세요.")
         elif not api_key:
-            st.error("GEMINI_API_KEY가 설정되어 있지 않습니다. 상단에서 API 키를 입력한 뒤 다시 시도해 주세요.")
+            err_no_key = "GEMINI_API_KEY가 설정되어 있지 않습니다. 상단에서 API 키를 입력·저장한 뒤 다시 시도해 주세요."
+            st.session_state["ai_qa_last_error"] = err_no_key
+            st.error(err_no_key)
         else:
-            ctx = (
-                build_hoegi_context_summary(units, metrics, sel_year, sel_month)
-                if use_39_data
-                else ""
-            )
-            with st.spinner("제미나이 AI가 답변을 작성하고 있습니다..."):
-                ok, sug_title, ans_md, used_model, err_msg = ask_gemini_qa(
-                    question=q_clean,
-                    api_key=api_key,
-                    context_text=ctx,
-                    use_hoegi_mode=use_39_data,
+            try:
+                ctx = (
+                    build_hoegi_context_summary(units, metrics, sel_year, sel_month)
+                    if use_39_data
+                    else ""
                 )
-            if not ok:
-                st.error(err_msg)
+                with st.spinner("제미나이 AI가 답변을 작성 중입니다..."):
+                    ok, sug_title, ans_md, used_model, err_msg = ask_gemini_qa(
+                        question=q_clean,
+                        api_key=api_key,
+                        context_text=ctx,
+                        use_hoegi_mode=use_39_data,
+                    )
+            except Exception as call_exc:
+                ok = False
+                sug_title, ans_md, used_model = "", "", ""
+                err_msg = f"제미나이 AI 호출 중 오류가 발생했습니다: {call_exc}"
+
+            if not ok or not str(ans_md or "").strip():
+                final_err = err_msg or "제미나이 AI 응답이 비어 있습니다. 잠시 후 다시 시도해 주세요."
+                st.session_state["ai_qa_last_error"] = final_err
+                st.error(final_err)
             else:
                 now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 st.session_state["ai_qa_draft"] = {
@@ -1502,66 +1606,137 @@ def render_ai_qa_page(
                     "generated_at": now_str,
                     "model_name": used_model,
                 }
-                st.session_state["ai_qa_save_title_input"] = sug_title
+                st.session_state["ai_qa_pending_select"] = NEW_MODE_TOKEN
+                st.session_state["ai_qa_pending_save_title"] = sug_title
                 st.rerun()
+    else:
+        last_err_msg = st.session_state.get("ai_qa_last_error", "")
+        if last_err_msg:
+            st.error(last_err_msg)
 
-    # 생성된 AI 답변 리포트 + 제목 지정 누적 저장 영역
-    draft = st.session_state.get("ai_qa_draft")
-    if isinstance(draft, dict) and draft.get("answer"):
+    # ==========================================================================
+    # 하단 출력 영역: (A) 드롭다운에서 선택한 과거 저장 기록 열람  OR  (B) 방금 생성된 AI 답변 + 저장 박스
+    # ==========================================================================
+    if cur_sel != NEW_MODE_TOKEN and cur_sel in rec_by_id:
+        rec = rec_by_id[cur_sel]
+        st.markdown(
+            '<div style="display:flex;align-items:center;gap:8px;margin:4px 0 6px 2px;">'
+            '<span style="background:#EFF6FF;color:#1E3A8A;border:1px solid #BFDBFE;'
+            'border-radius:999px;padding:3px 11px;font-size:0.78rem;font-weight:800;">📚 저장된 질의응답 열람 중</span>'
+            '<span style="font-size:0.82rem;color:#334155;font-weight:600;">위 입력창에서 바로 새 질문을 작성하거나 [+ 새 질의응답] 버튼으로 초기화할 수 있습니다.</span>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
         _render_report_card(
-            title=str(draft.get("suggested_title") or "AI 답변 결과"),
-            saved_at=str(draft.get("generated_at") or ""),
-            question=str(draft.get("question") or ""),
-            answer=str(draft.get("answer") or ""),
-            used_data=str(draft.get("used_data") or "아니오"),
-            uid="draft_current",
-            model_name=str(draft.get("model_name") or ""),
+            title=str(rec.get("title") or "제목 없음"),
+            saved_at=str(rec.get("saved_at") or ""),
+            question=str(rec.get("question") or ""),
+            answer=str(rec.get("answer") or ""),
+            used_data=str(rec.get("used_data") or "아니오"),
+            uid=f"saved_{cur_sel}",
         )
 
-        # 바로 아래 제목 지정 누적 저장 박스
-        with st.container(border=True):
-            st.markdown(
-                '<div style="font-size:0.9rem;font-weight:800;color:#0F2942;margin-bottom:6px;">'
-                '💾 제목 지정 누적 저장 (구글 시트 AI질의응답 탭 자동 동기화)</div>',
-                unsafe_allow_html=True,
-            )
-            sv_c1, sv_c2 = st.columns([2.3, 1.0])
-            with sv_c1:
-                if "ai_qa_save_title_input" not in st.session_state:
-                    st.session_state["ai_qa_save_title_input"] = str(draft.get("suggested_title") or "")
-                save_title = st.text_input(
-                    "저장 제목 (AI 자동 추천 · 자유롭게 수정 가능)",
-                    key="ai_qa_save_title_input",
+        # 저장된 기록 제목 수정 또는 이 질문으로 재질문하기 보조 바
+        with st.expander("제목 수정 또는 이 질문으로 다시 물어보기", expanded=False):
+            ed_c1, ed_c2, ed_c3 = st.columns([2.2, 0.9, 1.0])
+            with ed_c1:
+                edited_title = st.text_input(
+                    "제목 수정",
+                    value=str(rec.get("title") or ""),
+                    key=f"ai_qa_edit_title_{cur_sel}",
                 )
-            with sv_c2:
+            with ed_c2:
                 st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
-                if st.button(
-                    "💾 이 제목으로 누적 저장",
-                    type="primary",
-                    use_container_width=True,
-                    key="ai_qa_commit_save_btn",
-                ):
-                    final_title = str(save_title or "").strip() or _fallback_title(draft.get("question", ""))
-                    saved_rec = db.upsert_ai_qa_record(
+                if st.button("제목 변경 저장", use_container_width=True, key=f"ai_qa_save_title_{cur_sel}"):
+                    new_t = edited_title.strip() or "제목 없음"
+                    updated_rec = db.upsert_ai_qa_record(
                         {
-                            "saved_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                            "title": final_title,
-                            "question": draft.get("question", ""),
-                            "answer": draft.get("answer", ""),
-                            "used_data": draft.get("used_data", "아니오"),
+                            "record_id": cur_sel,
+                            "saved_at": rec.get("saved_at", ""),
+                            "title": new_t,
+                            "question": rec.get("question", ""),
+                            "answer": rec.get("answer", ""),
+                            "used_data": rec.get("used_data", "아니오"),
                         }
                     )
-                    sheet_note = ""
                     if active_script_url:
-                        with st.spinner("구글 시트 'AI질의응답' 탭에 저장 중..."):
-                            ok_s, msg_s = sync_mod.push_ai_qa_records_to_sheet(
-                                active_script_url, [saved_rec]
-                            )
-                        sheet_note = f" · {msg_s}" if ok_s else f" (로컬 저장 완료 · {msg_s})"
+                        sync_mod.push_ai_qa_records_to_sheet(active_script_url, [updated_rec])
                     st.cache_data.clear()
                     if clear_caches_fn:
                         clear_caches_fn()
-                    st.session_state.pop("ai_qa_draft", None)
-                    st.session_state["ai_qa_selected_id"] = str(saved_rec.get("record_id") or NEW_MODE_TOKEN)
-                    st.session_state["ai_qa_flash"] = f"'{final_title}' 제목으로 누적 저장 완료!{sheet_note}"
+                    st.session_state["ai_qa_flash"] = f"제목을 '{new_t}'(으)로 수정했습니다."
                     st.rerun()
+            with ed_c3:
+                st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+                st.button(
+                    "이 질문으로 재질문",
+                    use_container_width=True,
+                    key=f"ai_qa_reask_{cur_sel}",
+                    on_click=_cb_reask_saved,
+                    args=(str(rec.get("question") or ""),),
+                )
+
+    else:
+        # 생성된 AI 답변 리포트 + 제목 지정 누적 저장 영역
+        draft = st.session_state.get("ai_qa_draft")
+        if isinstance(draft, dict) and draft.get("answer"):
+            _render_report_card(
+                title=str(draft.get("suggested_title") or "AI 답변 결과"),
+                saved_at=str(draft.get("generated_at") or ""),
+                question=str(draft.get("question") or ""),
+                answer=str(draft.get("answer") or ""),
+                used_data=str(draft.get("used_data") or "아니오"),
+                uid="draft_current",
+                model_name=str(draft.get("model_name") or ""),
+            )
+
+            # 바로 아래 제목 지정 누적 저장 박스
+            with st.container(border=True):
+                st.markdown(
+                    '<div style="font-size:0.9rem;font-weight:800;color:#0F2942;margin-bottom:6px;">'
+                    '💾 제목 지정 누적 저장 (구글 시트 AI질의응답 탭 자동 동기화)</div>',
+                    unsafe_allow_html=True,
+                )
+                sv_c1, sv_c2 = st.columns([2.3, 1.0])
+                with sv_c1:
+                    if "ai_qa_save_title_input" not in st.session_state:
+                        st.session_state["ai_qa_save_title_input"] = str(draft.get("suggested_title") or "")
+                    save_title = st.text_input(
+                        "저장 제목 (AI 자동 추천 · 자유롭게 수정 가능)",
+                        key="ai_qa_save_title_input",
+                    )
+                with sv_c2:
+                    st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+                    if st.button(
+                        "💾 이 제목으로 누적 저장",
+                        type="primary",
+                        use_container_width=True,
+                        key="ai_qa_commit_save_btn",
+                    ):
+                        final_title = str(save_title or "").strip() or _fallback_title(draft.get("question", ""))
+                        saved_rec = db.upsert_ai_qa_record(
+                            {
+                                "saved_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                                "title": final_title,
+                                "question": draft.get("question", ""),
+                                "answer": draft.get("answer", ""),
+                                "used_data": draft.get("used_data", "아니오"),
+                            }
+                        )
+                        sheet_note = ""
+                        if active_script_url:
+                            with st.spinner("구글 시트 'AI질의응답' 탭에 저장 중..."):
+                                ok_s, msg_s = sync_mod.push_ai_qa_records_to_sheet(
+                                    active_script_url, [saved_rec]
+                                )
+                            sheet_note = f" · {msg_s}" if ok_s else f" (로컬 저장 완료 · {msg_s})"
+                        st.cache_data.clear()
+                        if clear_caches_fn:
+                            clear_caches_fn()
+                        st.session_state.pop("ai_qa_draft", None)
+                        st.session_state["ai_qa_pending_save_title"] = "__CLEAR__"
+                        st.session_state["ai_qa_pending_select"] = str(
+                            saved_rec.get("record_id") or NEW_MODE_TOKEN
+                        )
+                        st.session_state["ai_qa_flash"] = f"'{final_title}' 제목으로 누적 저장 완료!{sheet_note}"
+                        st.rerun()
