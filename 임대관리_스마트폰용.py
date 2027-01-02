@@ -18,6 +18,7 @@ import core_ai_qa as ai_qa_mod
 import core_db as db
 import core_kakao as kakao_mod
 import core_law as law_mod
+import core_print as print_mod
 import core_refs as refs_mod
 import core_renewals as renewals_mod
 import core_sync as sync_mod
@@ -28,12 +29,14 @@ if (
     or getattr(renewals_mod, "RENEWALS_VER", "") != "9.0"
     or getattr(kakao_mod, "KAKAO_VER", "") != "9.2"
     or getattr(ai_qa_mod, "AI_QA_VER", "") != "2.2"
+    or getattr(print_mod, "PRINT_VER", "") != "1.0"
 ):
     db = importlib.reload(db)
     sync_mod = importlib.reload(sync_mod)
     renewals_mod = importlib.reload(renewals_mod)
     kakao_mod = importlib.reload(kakao_mod)
     ai_qa_mod = importlib.reload(ai_qa_mod)
+    print_mod = importlib.reload(print_mod)
 
 DATE_PICKER_MIN = datetime.date(2015, 1, 1)
 DATE_PICKER_MAX = datetime.date(2050, 12, 31)
@@ -687,6 +690,27 @@ st.markdown(
         .st-key-home_gcal_btn_wrap .stButton button *,
         .st-key-home_gcal_btn_wrap .stButton button p {{
             color: #FFFFFF !important;
+            font-weight: 800 !important;
+        }}
+        /* 상단 액션 바 전용 🖨️ A4 인쇄 미리보기 버튼 */
+        .st-key-a4_print_btn_wrap .stButton button,
+        .st-key-a4_print_btn_wrap .stButton button[data-testid="stBaseButton-secondary"],
+        .st-key-a4_print_btn_wrap .stButton button[kind="secondary"] {{
+            background: linear-gradient(135deg, #F8FAFC 0%, #EEF2FF 100%) !important;
+            border: 1.5px solid #4F46E5 !important;
+            color: #1E1B4B !important;
+            box-shadow: 0 2px 6px rgba(79, 70, 229, 0.14) !important;
+            font-weight: 800 !important;
+        }}
+        .st-key-a4_print_btn_wrap .stButton button:hover {{
+            background: linear-gradient(135deg, #EEF2FF 0%, #E0E7FF 100%) !important;
+            border-color: #3730A3 !important;
+            transform: translateY(-1px) !important;
+            box-shadow: 0 4px 12px rgba(79, 70, 229, 0.22) !important;
+        }}
+        .st-key-a4_print_btn_wrap .stButton button *,
+        .st-key-a4_print_btn_wrap .stButton button p {{
+            color: #1E1B4B !important;
             font-weight: 800 !important;
         }}
 
@@ -1860,10 +1884,18 @@ if (
     st.session_state["active_dialog"] = "ongoing_kakao"
 
 # 메인 헤더 바로 아래 상시 유틸리티 바:
-# - 하위 화면: [← 처음화면(총괄 대시보드)으로 돌아가기] + [🔔 진행 중 현황 팝업 (N건)]
-# - 총괄 대시보드: [🔔 진행 중 현황 팝업 (N건)] 상시 노출
+# - 주요 5개 화면(총괄 대시보드·통합표·재계약·카톡현황·수리보수): [🖨️ A4 인쇄 미리보기] 포함
+# - 하위 화면: [← 처음화면(총괄 대시보드)으로 돌아가기] + (해당 시 A4 인쇄) + [🔔 진행 중 현황 팝업 (N건)]
+# - 총괄 대시보드: [📅 구글 캘린더 일정관리] + [🖨️ A4 인쇄 미리보기] + [🔔 진행 중 현황 팝업 (N건)]
+is_printable_page = current_page in print_mod.PRINTABLE_PAGES
+
 if current_page != "총괄 대시보드":
-    ub_l, ub_r = st.columns([1.45, 1.0])
+    if is_printable_page:
+        ub_l, ub_m, ub_r = st.columns([1.35, 0.9, 0.95])
+    else:
+        ub_l, ub_r = st.columns([1.45, 1.0])
+        ub_m = None
+
     with ub_l:
         if st.button(
             "← 처음화면(총괄 대시보드)으로 돌아가기",
@@ -1875,6 +1907,17 @@ if current_page != "총괄 대시보드":
             st.session_state["sidebar_view"] = "main"
             st.session_state["fullscreen_ref"] = None
             st.rerun()
+    if ub_m is not None:
+        with ub_m:
+            with st.container(key="a4_print_btn_wrap"):
+                if st.button(
+                    "🖨️ A4 인쇄 미리보기",
+                    type="secondary",
+                    use_container_width=True,
+                    key=f"open_a4_preview_{current_page}",
+                ):
+                    st.session_state["active_dialog"] = "a4_print_preview"
+                    st.rerun()
     with ub_r:
         if st.button(
             f"🔔 진행 중 현황 팝업 ({len(ongoing_kakao_items)}건)",
@@ -1886,12 +1929,12 @@ if current_page != "총괄 대시보드":
             st.rerun()
 else:
     all_scheds_cnt = len(db.list_schedules())
-    dh_l, dh_m, dh_r = st.columns([1.45, 0.95, 0.95])
+    st.caption(
+        f"진행 중 현장·카톡 {len(ongoing_kakao_items)}건 · 등록 일정 {all_scheds_cnt}건 · "
+        "아래 버튼으로 구글 캘린더·A4 인쇄·진행 현황 팝업을 바로 열 수 있습니다."
+    )
+    dh_l, dh_m, dh_r = st.columns([1.0, 1.0, 1.0])
     with dh_l:
-        st.caption(
-            f"진행 중 현장·카톡 {len(ongoing_kakao_items)}건 · 등록 일정 {all_scheds_cnt}건"
-        )
-    with dh_m:
         with st.container(key="home_gcal_btn_wrap"):
             if st.button(
                 "📅 구글 캘린더 일정관리",
@@ -1900,6 +1943,16 @@ else:
                 key="home_open_gcal_btn",
             ):
                 _go_page("google_calendar")
+    with dh_m:
+        with st.container(key="a4_print_btn_wrap"):
+            if st.button(
+                "🖨️ A4 인쇄 미리보기",
+                type="secondary",
+                use_container_width=True,
+                key="open_a4_preview_dashboard",
+            ):
+                st.session_state["active_dialog"] = "a4_print_preview"
+                st.rerun()
     with dh_r:
         if st.button(
             f"🔔 진행 중 현황 팝업 ({len(ongoing_kakao_items)}건)",
@@ -1917,6 +1970,15 @@ if st.session_state.get("active_dialog") == "ongoing_kakao":
         units=units,
         active_script_url=active_script_url,
         clear_caches_fn=_clear_broker_form_state,
+    )
+elif st.session_state.get("active_dialog") == "a4_print_preview":
+    st.session_state["active_dialog"] = None
+    print_mod.show_a4_print_preview_dialog(
+        page_key=current_page,
+        units=units,
+        metrics=metrics,
+        sel_year=sel_year,
+        sel_month=sel_month,
     )
 
 _m_flash = st.session_state.pop("main_flash_msg", "")
