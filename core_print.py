@@ -11,7 +11,7 @@ import core_db as db
 import core_kakao as kakao_mod
 import core_renewals as renewals_mod
 
-PRINT_VER = "1.1"
+PRINT_VER = "2.0"
 
 PRINTABLE_PAGES = {
     "총괄 대시보드",
@@ -227,25 +227,32 @@ def _build_a4_html(
     }}
   }}
 
-  /* 문서 공식 헤더 */
+  /* 문서 공식 중앙 고급 헤더 (결재란 없음) */
   .doc-header {{
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 12px;
+    text-align: center;
     border-bottom: 2.2px solid {c_brand};
-    padding-bottom: 9px;
+    padding-bottom: 10px;
     margin-bottom: 12px;
+    position: relative;
+  }}
+  .doc-header::after {{
+    content: "";
+    display: block;
+    width: 68px;
+    height: 2.5px;
+    background: {c_accent if not is_bw else "#374151"};
+    margin: 7px auto 0 auto;
+    border-radius: 2px;
   }}
   .doc-eyebrow {{
     font-size: 7.8pt;
     font-weight: 800;
-    letter-spacing: 0.12em;
+    letter-spacing: 0.16em;
     color: {c_accent if not is_bw else "#374151"};
-    margin-bottom: 2px;
+    margin-bottom: 3px;
   }}
   .doc-title {{
-    font-size: 15.5pt;
+    font-size: 16pt;
     font-weight: 800;
     color: {c_brand};
     letter-spacing: -0.025em;
@@ -256,27 +263,6 @@ def _build_a4_html(
     font-size: 8.6pt;
     font-weight: 600;
     color: {c_muted};
-  }}
-  .sign-box {{
-    border-collapse: collapse;
-    font-size: 8pt;
-    flex-shrink: 0;
-    margin: 0;
-  }}
-  .sign-box th {{
-    background: {c_head_bg};
-    color: {c_head_fg};
-    border: 1px solid {c_border};
-    padding: 3px 10px;
-    font-weight: 700;
-    text-align: center;
-  }}
-  .sign-box td {{
-    border: 1px solid {c_border};
-    height: 26px;
-    width: 48px;
-    text-align: center;
-    color: #64748B;
   }}
 
   /* 상단 요약 KPI 바 */
@@ -394,6 +380,42 @@ def _build_a4_html(
     text-align: center;
     padding: 0 4px;
   }}
+  /* 2x2 구조화 실무 판단 4칸 그리드 */
+  .prac-grid {{
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    margin-top: 5px;
+  }}
+  .prac-box {{
+    border: 1px solid {c_border};
+    border-radius: 5px;
+    padding: 6px 8px;
+    background: #FFFFFF;
+  }}
+  .prac-box.action {{
+    background: {"#F3F4F6" if is_bw else "#FEF2F2"};
+    border-color: {"#374151" if is_bw else "#FCA5A5"};
+  }}
+  .prac-k {{
+    font-size: 7.4pt;
+    font-weight: 800;
+    color: {c_brand};
+    margin-bottom: 2px;
+  }}
+  .prac-box.action .prac-k {{
+    color: {"#111827" if is_bw else "#B91C1C"};
+  }}
+  .prac-v {{
+    font-size: 8.3pt;
+    line-height: 1.42;
+    color: #0F172A;
+    font-weight: 500;
+    word-break: keep-all;
+  }}
+  .prac-box.action .prac-v {{
+    font-weight: 700;
+  }}
   table.rep-tbl thead {{
     display: table-header-group;
   }}
@@ -509,15 +531,9 @@ def _build_a4_html(
 
   <div class="a4-sheet">
     <div class="doc-header">
-      <div>
-        <div class="doc-eyebrow">HOEGI ASSET MANAGEMENT · 39 UNITS</div>
-        <h1 class="doc-title">{_esc(doc_title)}</h1>
-        <div class="doc-sub">{_esc(subtitle)}</div>
-      </div>
-      <table class="sign-box">
-        <thead><tr><th>구분</th><th>확인</th><th>결재</th></tr></thead>
-        <tbody><tr><td style="font-weight:700;color:#0F172A;">회기동 39가구</td><td></td><td></td></tr></tbody>
-      </table>
+      <div class="doc-eyebrow">HOEGI ASSET MANAGEMENT · 39 UNITS</div>
+      <h1 class="doc-title">{_esc(doc_title)}</h1>
+      <div class="doc-sub">{_esc(subtitle)}</div>
     </div>
 
     {summary_html}
@@ -923,14 +939,22 @@ def _build_kakao_progress_report(
         f'<tbody>{"".join(sum_trs)}</tbody></table>'
     )
 
-    # 2) 호별 상세 진행 내역 (각 호실 블록 상단에 2단 미니 비교 바 포함 · page-break-inside: avoid)
+    # 2) 호별 상세 진행 내역 (구조화 2단 비교 바 + 4칸 실무 판단 그리드 · page-break-inside: avoid)
     detail_blocks = []
     for g in shown:
         st_b = '<span class="badge b-green">완료</span>' if g["is_done"] else '<span class="badge b-blue">진행중</span>'
-        chk_b = ' <span class="badge b-red">확인필요</span>' if g.get("needs_check_text") else ""
+        cat_lbl = str(g.get("category_label") or "")
+        cat_cls = "b-red" if ("공실" in cat_lbl or "조기" in cat_lbl) else ("b-amber" if ("퇴실" in cat_lbl or "중개" in cat_lbl) else "b-blue")
+        cat_b = f'<span class="badge {cat_cls}">{_esc(cat_lbl)}</span>'
         lc = g.get("lease_cmp") or {}
         dtone = lc.get("diff_tone", "missing")
         dbadge_cls = "b-blue" if dtone == "changed" else ("b-green" if dtone == "freeze" else "b-gray")
+
+        pf = g.get("practical") or kakao_mod.extract_practical_fields(g["records"][0], g.get("unit"))
+        dt_meta = f"계약만기 <b>{_esc(pf['contract_expiry'])}</b>"
+        if pf["desired_moveout"] and pf["desired_moveout"] != "-":
+            dt_meta += f" · 퇴실·이사희망 <b>{_esc(pf['desired_moveout'])}</b>"
+
         cmp_bar = (
             '<div class="cmp-bar">'
             '<div>'
@@ -947,35 +971,48 @@ def _build_kakao_progress_report(
             '</div>'
             '</div>'
         )
-        entries = []
-        for rec in g["records"]:
-            rec_dt = str(rec.get("created_at") or "")[:10] or "-"
-            rec_type = str(rec.get("contract_type") or "")
-            rec_prog = str(rec.get("progress_status") or "")
-            sms_raw = str(rec.get("sms_content") or "").strip()
-            if sms_raw:
-                body_lines = "<br/>".join(_esc(ln.strip()) for ln in sms_raw.splitlines() if ln.strip())
-            else:
-                body_lines = (
-                    f"계약기간: {_esc(rec.get('new_start_date') or '-')} ~ {_esc(rec.get('new_expiry_date') or '-')} · "
-                    f"보증금 {db.format_manwon(rec.get('deposit', 0))} / 월세 {db.format_manwon(rec.get('rent', 0))} / "
-                    f"관리비 {db.format_manwon(rec.get('maintenance_fee', 0))}"
-                )
-            entries.append(
-                f'<div class="room-entry">'
-                f'<div class="room-block-meta"><b>{_esc(rec_dt)}</b> · {_esc(rec_type)} · 상태: {_esc(rec_prog)}</div>'
-                f'<div style="margin-top:2px;">{body_lines}</div>'
-                f'</div>'
+
+        prac_grid = (
+            '<div class="prac-grid">'
+            '<div class="prac-box">'
+            '<div class="prac-k">임차인 희망사항</div>'
+            f'<div class="prac-v">{_esc(pf["tenant_wish"])}</div>'
+            '</div>'
+            '<div class="prac-box">'
+            '<div class="prac-k">임대인 희망·방침</div>'
+            f'<div class="prac-v">{_esc(pf["landlord_wish"])}</div>'
+            '</div>'
+            '<div class="prac-box">'
+            '<div class="prac-k">중개업소 조정·의뢰내용</div>'
+            f'<div class="prac-v">{_esc(pf["broker_adjustment"])}</div>'
+            '</div>'
+            '<div class="prac-box action">'
+            '<div class="prac-k">실무 판단 및 즉시 조치사항</div>'
+            f'<div class="prac-v">{_esc(pf["action_plan"])}</div>'
+            '</div>'
+            '</div>'
+        )
+
+        prev_lines = []
+        for prev_rec in g["records"][1:]:
+            p_dt = str(prev_rec.get("created_at") or "")[:10] or "-"
+            p_pf = kakao_mod.extract_practical_fields(prev_rec, g.get("unit"))
+            p_txt = p_pf["tenant_wish"] if p_pf["tenant_wish"] != "-" else p_pf["action_plan"]
+            prev_lines.append(
+                f'<div class="room-entry" style="font-size:7.9pt;color:#334155;">'
+                f'<b>이전 기록 ({_esc(p_dt)})</b> · {_esc(prev_rec.get("progress_status") or "")}: {_esc(p_txt)}</div>'
             )
+
         detail_blocks.append(
             f'<div class="room-block">'
             f'<div class="room-block-head">'
-            f'<div class="room-block-title">{_esc(g["room_label"])} · {_esc(g["tenant_name"])} '
-            f'<span style="font-weight:600;color:#475569;font-size:8.4pt;">({_esc(g["category_label"])} · 만기/퇴실 {_esc(g.get("target_date") or "-")})</span></div>'
-            f'<div>{st_b}{chk_b} <span class="room-block-meta" style="margin-left:4px;">업로드 {_esc(g["latest_date"])}</span></div>'
+            f'<div><span class="room-block-title">{_esc(g["room_label"])} · {_esc(g["tenant_name"])}</span> {cat_b} '
+            f'<span class="room-block-meta" style="margin-left:6px;">{dt_meta}</span></div>'
+            f'<div>{st_b} <span class="room-block-meta" style="margin-left:4px;">{_esc(g["progress_status"])} · 업로드 {_esc(g["latest_date"])}</span></div>'
             f'</div>'
             f'{cmp_bar}'
-            f'{"".join(entries)}'
+            f'{prac_grid}'
+            f'{"".join(prev_lines)}'
             f'</div>'
         )
 

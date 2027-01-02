@@ -9,7 +9,7 @@ import requests
 
 import core_db as db
 
-SYNC_VER = "9.0"
+SYNC_VER = "10.0"
 
 AI_QA_HEADERS = [
     "저장ID",
@@ -38,6 +38,12 @@ RENEWAL_HEADERS = [
     "첨부파일데이터",
     "임대차신고여부",
     "등록일시",
+    "계약서상_만기일",
+    "퇴실희망일",
+    "임차인_희망사항",
+    "임대인_희망사항",
+    "중개업소_조정내용",
+    "실무판단_및_조치사항",
 ]
 
 REPAIR_LEDGER_HEADERS = [
@@ -188,7 +194,8 @@ const SHEET_AI_QA         = "AI질의응답";
 const RENEWAL_HEADERS = [
   "이력ID", "동", "호수", "임차인명", "계약유형(정식재계약/약식문자연장)",
   "이전만기일", "새시작일", "새만기일", "보증금", "월세", "관리비",
-  "진행상태", "약식문자내용", "첨부파일명", "첨부파일데이터", "임대차신고여부", "등록일시"
+  "진행상태", "약식문자내용", "첨부파일명", "첨부파일데이터", "임대차신고여부", "등록일시",
+  "계약서상_만기일", "퇴실희망일", "임차인_희망사항", "임대인_희망사항", "중개업소_조정내용", "실무판단_및_조치사항"
 ];
 const REPAIR_LEDGER_HEADERS = [
   "기록ID", "대상", "동", "호수", "발생일", "수리항목", "상세내용",
@@ -516,6 +523,19 @@ function ensureRenewalsSheet(ss) {
         .setFontWeight("bold")
         .setHorizontalAlignment("center");
       sh.setFrozenRows(1);
+    } else {
+      // 기존 시트 데이터 보존: 누락된 확장 헤더 컬럼만 우측 끝에 안전하게 추가
+      const curLastCol = Math.max(sh.getLastColumn(), 1);
+      const curHeaders = sh.getRange(1, 1, 1, curLastCol).getValues()[0].map(h => String(h || "").trim());
+      const missing = RENEWAL_HEADERS.filter(h => curHeaders.indexOf(h) < 0);
+      if (missing.length > 0) {
+        sh.getRange(1, curLastCol + 1, 1, missing.length)
+          .setValues([missing])
+          .setBackground("#e9eff7")
+          .setFontColor("#1e293b")
+          .setFontWeight("bold")
+          .setHorizontalAlignment("center");
+      }
     }
     return sh;
   }
@@ -1492,6 +1512,12 @@ def renewal_row_to_sheet_dict(r: Dict[str, Any]) -> Dict[str, Any]:
         "첨부파일데이터": att_data,
         "임대차신고여부": str(r.get("report_status") or "미완료"),
         "등록일시": str(r.get("created_at") or ""),
+        "계약서상_만기일": str(r.get("contract_expiry_date") or r.get("prev_expiry_date") or ""),
+        "퇴실희망일": str(r.get("desired_moveout_date") or ""),
+        "임차인_희망사항": str(r.get("tenant_wish") or ""),
+        "임대인_희망사항": str(r.get("landlord_wish") or ""),
+        "중개업소_조정내용": str(r.get("broker_adjustment") or ""),
+        "실무판단_및_조치사항": str(r.get("action_plan") or r.get("check_required") or ""),
     }
 
 

@@ -44,23 +44,24 @@ except Exception:
     ImageOps = None
     HAS_PIL = False
 
-KAKAO_VER = "9.3"
+KAKAO_VER = "10.0"
 
 GEMINI_MODEL_CANDIDATES = [
-    "gemini-3.5-flash-lite",
     "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
     "gemini-3-flash",
     "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
 ]
 
 UNIT_CATEGORY_OPTIONS = [
+    "공실",
+    "퇴실예정",
+    "조기퇴실희망",
     "재계약협의",
     "재계약확정",
-    "퇴실예정",
-    "조기퇴실",
-    "공실",
-    "중개의뢰",
+    "신규계약진행",
+    "중개의뢰중",
 ]
 
 SETTLEMENT_OPTIONS = [
@@ -74,13 +75,15 @@ UNIT_EDITOR_COLUMNS = [
     "동",
     "호수",
     "임차인명",
-    "구분",
+    "현재상태_구분",
+    "계약서상_만기일",
+    "퇴실_또는_이사희망일",
+    "진행중_임대조건",
+    "임차인_희망사항",
+    "임대인_희망사항",
+    "중개업소_조정내용",
+    "실무판단_및_조치사항",
     "진행상태",
-    "퇴실_또는_만기일",
-    "보증금_조건메모",
-    "확인필요사항",
-    "의뢰부동산",
-    "요약내용",
 ]
 
 REPAIR_EDITOR_COLUMNS = [
@@ -263,26 +266,65 @@ def _map_progress_status(구분: str, raw_status: str) -> str:
     s = str(raw_status or "").strip()
     if s in db.RENEWAL_STATUS_OPTIONS:
         return s
+    if s == "완료" or "최종완료" in s:
+        return "완료"
     if "신고완료" in s or "신고 완료" in s:
         return "임대차신고완료"
     if "계약서" in s or "확정" in 구분 or "재계약확정" in 구분:
         return "계약서작성완료"
     if "문자합의" in s or "합의완료" in s:
         return "문자합의완료"
-    if "협의" in s or "협의" in 구분 or "퇴실" in 구분 or "중개" in 구분 or "공실" in 구분:
+    if "퇴실" in s or "중개" in s or 구분 in ("공실", "퇴실예정", "조기퇴실희망", "중개의뢰중", "신규계약진행"):
+        return "퇴실·중개진행중"
+    if "협의" in s or "협의" in 구분:
         return "연장협의중"
     return "만기임박(협의전)"
 
 
+def _normalize_category(raw_cat: Any) -> str:
+    cat = str(raw_cat or "").strip()
+    if cat in UNIT_CATEGORY_OPTIONS:
+        return cat
+    if "신규" in cat:
+        return "신규계약진행"
+    if "확정" in cat:
+        return "재계약확정"
+    if "조기" in cat:
+        return "조기퇴실희망"
+    if "퇴실" in cat or "퇴거" in cat:
+        return "퇴실예정"
+    if "공실" in cat:
+        return "공실"
+    if "중개" in cat or "의뢰" in cat:
+        return "중개의뢰중"
+    return "재계약협의"
+
+
+def _merge_text_unique(old_s: str, new_s: str) -> str:
+    a = str(old_s or "").strip()
+    b = str(new_s or "").strip()
+    if not b or b == "-":
+        return a
+    if not a or a == "-":
+        return b
+    if b in a:
+        return a
+    if a in b:
+        return b
+    return f"{a} / {b}"
+
+
 def normalize_ai_result(raw_obj: Dict[str, Any], units: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """AI JSON 응답을 UI data_editor 규격에 맞게 안전하게 정규화합니다."""
+    """AI JSON 응답을 실무 정밀 분류 규격(data_editor)에 맞게 안전 정규화하고, 동일 호실 중복 항목은 1건으로 통합합니다."""
     today_iso = datetime.date.today().isoformat()
     unit_lookup = {
         (str(u["dong"]).strip(), str(u["room"]).replace("호", "").strip()): u
         for u in units
     }
 
-    unit_rows: List[Dict[str, Any]] = []
+    merged_by_room: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    ordered_keys: List[Tuple[str, str]] = []
+
     for item in raw_obj.get("unit_updates") or []:
         if not isinstance(item, dict):
             continue
@@ -290,45 +332,73 @@ def normalize_ai_result(raw_obj: Dict[str, Any], units: List[Dict[str, Any]]) ->
         room = _normalize_room(item.get("호수") or item.get("room"))
         if not room:
             continue
-        matched = unit_lookup.get((dong, room))
+        matched = unit_lookup.get((dong, room)) or {}
         tname = str(item.get("임차인명") or item.get("tenant_name") or "").strip()
         if not tname and matched:
             tname = str(matched.get("tenant_name") or "")
 
-        cat = str(item.get("구분") or "재계약협의").strip()
-        if cat not in UNIT_CATEGORY_OPTIONS:
-            if "확정" in cat:
-                cat = "재계약확정"
-            elif "조기" in cat:
-                cat = "조기퇴실"
-            elif "퇴실" in cat:
-                cat = "퇴실예정"
-            elif "공실" in cat:
-                cat = "공실"
-            elif "중개" in cat or "의뢰" in cat:
-                cat = "중개의뢰"
-            else:
-                cat = "재계약협의"
+        cat = _normalize_category(item.get("현재상태_구분") or item.get("구분"))
+        prog = _map_progress_status(cat, str(item.get("진행상태") or "").strip())
 
-        prog = str(item.get("진행상태") or "").strip()
-        if not prog:
-            prog = _map_progress_status(cat, "")
+        contract_exp = str(item.get("계약서상_만기일") or "").strip()
+        if not contract_exp or contract_exp in ("-", "미기재", "미확인"):
+            contract_exp = str(matched.get("expiry_date") or "").strip()
 
-        unit_rows.append(
-            {
+        desired_mv = str(
+            item.get("퇴실_또는_이사희망일")
+            or item.get("퇴실희망일")
+            or item.get("퇴실_또는_만기일")
+            or ""
+        ).strip()
+        if not desired_mv:
+            desired_mv = "-"
+
+        ongoing_cond = str(
+            item.get("진행중_임대조건") or item.get("보증금_조건메모") or ""
+        ).strip()
+        tenant_wish = str(
+            item.get("임차인_희망사항") or item.get("요약내용") or ""
+        ).strip()
+        landlord_wish = str(item.get("임대인_희망사항") or "").strip()
+        broker_adj = str(
+            item.get("중개업소_조정내용") or item.get("의뢰부동산") or ""
+        ).strip()
+        action_plan = str(
+            item.get("실무판단_및_조치사항") or item.get("확인필요사항") or ""
+        ).strip()
+
+        key = (dong, room)
+        if key not in merged_by_room:
+            ordered_keys.append(key)
+            merged_by_room[key] = {
                 "반영": True,
                 "동": dong,
                 "호수": room,
                 "임차인명": tname,
-                "구분": cat,
+                "현재상태_구분": cat,
+                "계약서상_만기일": contract_exp,
+                "퇴실_또는_이사희망일": desired_mv,
+                "진행중_임대조건": ongoing_cond,
+                "임차인_희망사항": tenant_wish,
+                "임대인_희망사항": landlord_wish,
+                "중개업소_조정내용": broker_adj,
+                "실무판단_및_조치사항": action_plan,
                 "진행상태": prog,
-                "퇴실_또는_만기일": str(item.get("퇴실_또는_만기일") or "").strip(),
-                "보증금_조건메모": str(item.get("보증금_조건메모") or "").strip(),
-                "확인필요사항": str(item.get("확인필요사항") or "").strip(),
-                "의뢰부동산": str(item.get("의뢰부동산") or "").strip(),
-                "요약내용": str(item.get("요약내용") or "").strip(),
             }
-        )
+        else:
+            prev = merged_by_room[key]
+            prev["현재상태_구분"] = cat or prev["현재상태_구분"]
+            prev["계약서상_만기일"] = contract_exp or prev["계약서상_만기일"]
+            if desired_mv and desired_mv != "-":
+                prev["퇴실_또는_이사희망일"] = desired_mv
+            prev["진행중_임대조건"] = _merge_text_unique(prev["진행중_임대조건"], ongoing_cond)
+            prev["임차인_희망사항"] = _merge_text_unique(prev["임차인_희망사항"], tenant_wish)
+            prev["임대인_희망사항"] = _merge_text_unique(prev["임대인_희망사항"], landlord_wish)
+            prev["중개업소_조정내용"] = _merge_text_unique(prev["중개업소_조정내용"], broker_adj)
+            prev["실무판단_및_조치사항"] = _merge_text_unique(prev["실무판단_및_조치사항"], action_plan)
+            prev["진행상태"] = prog or prev["진행상태"]
+
+    unit_rows = [merged_by_room[k] for k in ordered_keys]
 
     repair_rows: List[Dict[str, Any]] = []
     for item in raw_obj.get("repair_updates") or []:
@@ -367,7 +437,7 @@ def normalize_ai_result(raw_obj: Dict[str, Any], units: List[Dict[str, Any]]) ->
 
     overall_summary = str(raw_obj.get("overall_summary") or "").strip()
     if not overall_summary:
-        overall_summary = f"호실 진행 {len(unit_rows)}건 · 수리/정산 {len(repair_rows)}건 추출"
+        overall_summary = f"호실 실무 분류 {len(unit_rows)}건 · 수리/정산 {len(repair_rows)}건 추출"
 
     return {
         "unit_updates": unit_rows,
@@ -393,33 +463,37 @@ def analyze_kakao_with_gemini(
         return False, {}, "분석할 파일 또는 붙여넣은 대화 내용이 없습니다."
 
     roster_lines = [
-        f"{u['dong']} {u['room']}호: {u['tenant_name']} (보증금 {db.format_man_short(u['deposit'])}/월 {db.format_man_short(u['rent'])}/만기 {u['expiry_date'] or '미입력'})"
+        f"{u['dong']} {u['room']}호: {u['tenant_name']} (상태 {u['occupancy_status']} / 보증금 {db.format_man_short(u['deposit'])} / 월세 {db.format_man_short(u['rent'])} / 관리비 {db.format_man_short(u['maintenance_fee'])} / 계약만기 {u['expiry_date'] or '미입력'})"
         for u in units
     ]
     today_iso = datetime.date.today().isoformat()
 
-    prompt = f"""당신은 서울 동대문구 회기동 다가구주택(A동·B동 39가구) 임대관리 전문 어시스턴트입니다.
+    prompt = f"""당신은 서울 동대문구 회기동 다가구주택(A동·B동 39가구) 임대인의 전담 부동산 자산관리 실무 분석 AI입니다.
 오늘 날짜는 {today_iso}입니다.
-아래 [현재 39가구 현황]을 참고하여, 첨부된 카카오톡 단톡방 캡처 이미지·PDF·문서·대화 텍스트에서 임대관리 업무에 반영해야 할 내용을 빠짐없이 구조화된 JSON으로 추출해 주세요.
 
-[현재 39가구 현황]
+첨부된 자료는 여러 화자(임대인, 관리인, 부동산 중개업소 등)가 여러 날짜에 걸쳐 주고받은 **정리되지 않은 카카오톡 원본 대화**(TXT, 캡처 이미지, PDF, 복사 붙여넣기 등)입니다.
+일상 인사·안부·잡담·이모티콘은 모두 제외하고, **동·호실별(및 공용부 수리별)로 흩어진 대화 맥락을 하나의 완결된 실무 판단 데이터로 통합**하여 아래 JSON 스키마만 정확히 반환하세요.
+
+[현재 39가구 기준 현황표 (계약서상 만기일·보증금·월세 자동 매칭 기준)]
 {chr(10).join(roster_lines)}
 
-반드시 아래 JSON 스키마만 정확히 반환하세요 (추가 설명 텍스트 금지):
+반드시 아래 JSON 스키마만 정확히 반환하세요 (추가 설명 텍스트·코드펜스 금지):
 {{
-  "overall_summary": "이번 단톡방 대화 전체 핵심 요약 1~2문장",
+  "overall_summary": "이번 카톡방 원본 대화 핵심 요약 1~2문장",
   "unit_updates": [
     {{
       "동": "A동 또는 B동",
-      "호수": "숫자만 예: 203, 406",
-      "임차인명": "대화 또는 현황표 기준 임차인명 (공실이면 공실)",
-      "구분": "재계약협의 | 재계약확정 | 퇴실예정 | 조기퇴실 | 공실 | 중개의뢰 중 택1",
-      "진행상태": "만기임박(협의전) | 연장협의중 | 문자합의완료 | 계약서작성완료 | 임대차신고완료 중 가장 가까운 값 또는 구체적 진행상태",
-      "퇴실_또는_만기일": "YYYY-MM-DD 형식 (언급 없으면 빈 문자열)",
-      "보증금_조건메모": "보증금·월세·관리비 조정 조건이나 특이사항",
-      "확인필요사항": "임대인이 추가 확인해야 할 사항 (없으면 빈 문자열)",
-      "의뢰부동산": "언급된 중개업소명 예: 소망, 경희대, 루비, 브라운홈즈 (없으면 빈 문자열)",
-      "요약내용": "해당 호실 핵심 진행 내용 1~2문장"
+      "호수": "숫자만 예: 203, 403, 406",
+      "임차인명": "대화 또는 기준 현황표 기준 임차인명 (공실이면 기존/공실 표기)",
+      "현재상태_구분": "공실 | 퇴실예정 | 조기퇴실희망 | 재계약협의 | 재계약확정 | 신규계약진행 | 중개의뢰중 중 택1",
+      "계약서상_만기일": "기존 계약 공식 만기일 YYYY-MM-DD (대화에 없으면 기준 현황표의 계약만기 자동 매칭)",
+      "퇴실_또는_이사희망일": "임차인이 통보한 실제 퇴실일·이사 희망일 YYYY-MM-DD 또는 YYYY-MM (없으면 '-')",
+      "진행중_임대조건": "현재 협의·중개 중인 보증금/월세/관리비 예: '보 5,000만 / 월 30만 / 관 10만 (반전세)', '보 3,000만 / 월 35만 / 관 8만 (동결)' (미언급 시 빈 문자열)",
+      "임차인_희망사항": "임차인의 요구·사정 요약 예: '지방 이동으로 2월 조기퇴실 희망', '1년 연장 희망 후 부모님 상의 중'",
+      "임대인_희망사항": "임대인의 기준·방침 요약 예: '기존 보증금 유지 우선, 최대 1~2천만 인하 허용', '월세 전환 불가', '잔금 퇴실 하루 전 입금'",
+      "중개업소_조정내용": "부동산별 제안·조정·의뢰 내역 예: '경희대부동산: 5000/30/10 반전세 문의 / 이레부동산 추가 의뢰'",
+      "실무판단_및_조치사항": "임대관리 실무 관점의 핵심 리스크와 즉시 확인할 조치사항 예: '원 만기(5/14) 전 조기퇴실이므로 중개보수 임차인 부담 안내 필요', '반환 보증금 7,850만 vs 8,000만 차액 확인 필수'",
+      "진행상태": "만기임박(협의전) | 연장협의중 | 퇴실·중개진행중 | 문자합의완료 | 계약서작성완료 | 임대차신고완료 | 완료 중 택1"
     }}
   ],
   "repair_updates": [
@@ -434,14 +508,16 @@ def analyze_kakao_with_gemini(
     }}
   ],
   "general_notes": [
-    "부동산 연락처, 보증금 조정 가이드라인, 매매 등록 확인 등 단톡방 공통 지침 항목별 문자열"
+    "부동산 연락처, 보증금 조정 공통 가이드라인, 임대인 전체 지침 등 단톡방 공통 메모"
   ]
 }}
 
-규칙:
-1. 비용은 반드시 정수(원 단위 숫자, 미확인 시 0)로 출력하세요. (예: 15만원 -> 150000)
-2. 호실이 언급되었으나 동이 생략된 경우 [현재 39가구 현황]의 임차인명으로 동을 추론하세요.
-3. 추측으로 없는 내용을 지어내지 말고, 대화/문서에 실제로 등장한 사실만 추출하세요.
+정밀 분석 규칙:
+1. 같은 호실이 여러 날짜·메시지에 흩어져 언급되어도 반드시 **호실당 1개 객체로 통합 요약**하세요.
+2. 계약서상 만기일보다 임차인의 퇴실/이사 희망일이 빠르면 `현재상태_구분`을 `조기퇴실희망`으로 분류하고, `실무판단_및_조치사항`에 조기퇴실에 따른 중개보수 부담 주체·다음 세입자 확보 여부 등 실무 포인트를 반드시 짚어 주세요.
+3. 동이 생략된 호실은 [현재 39가구 기준 현황표]의 임차인명·보증금으로 동을 정확히 추론하세요.
+4. 단톡방 전체에 적용되는 임대인 방침(예: 보증금 조정 한도, 월세 전환 기준)이 특정 호실 협의에도 해당하면 `임대인_희망사항`에 자연스럽게 반영하세요.
+5. 비용은 반드시 정수(원 단위 숫자, 미확인 시 0)로 출력하고, 대화에 없는 사실을 지어내지 마세요.
 """
 
     contents: List[Any] = [prompt]
@@ -558,31 +634,56 @@ def apply_kakao_linked_updates(
 
             matched = unit_lookup.get((dong, room))
             tname = str(row.get("임차인명") or "").strip() or (matched["tenant_name"] if matched else "")
-            cat = str(row.get("구분") or "재계약협의").strip()
+            cat = _normalize_category(row.get("현재상태_구분") or row.get("구분") or "재계약협의")
             raw_prog = str(row.get("진행상태") or "").strip()
             mapped_prog = _map_progress_status(cat, raw_prog)
-            dt_val = str(row.get("퇴실_또는_만기일") or "").strip()
-            cond_memo = str(row.get("보증금_조건메모") or "").strip()
-            check_req = str(row.get("확인필요사항") or "").strip()
-            broker_str = str(row.get("의뢰부동산") or "").strip()
-            summary_str = str(row.get("요약내용") or "").strip()
 
-            # 재계약이력 '약식문자내용'에 구조화 텍스트 보관 (기존 17컬럼 구조 100% 호환)
+            contract_exp = str(row.get("계약서상_만기일") or "").strip()
+            if not contract_exp or contract_exp == "-":
+                contract_exp = (matched.get("expiry_date", "") if matched else "")
+            desired_mv = str(
+                row.get("퇴실_또는_이사희망일") or row.get("퇴실_또는_만기일") or ""
+            ).strip()
+            if desired_mv == "-":
+                desired_mv = ""
+
+            cond_memo = str(
+                row.get("진행중_임대조건") or row.get("보증금_조건메모") or ""
+            ).strip()
+            tenant_wish = str(
+                row.get("임차인_희망사항") or row.get("요약내용") or ""
+            ).strip()
+            landlord_wish = str(row.get("임대인_희망사항") or "").strip()
+            broker_adj = str(
+                row.get("중개업소_조정내용") or row.get("의뢰부동산") or ""
+            ).strip()
+            action_plan = str(
+                row.get("실무판단_및_조치사항") or row.get("확인필요사항") or ""
+            ).strip()
+
+            # 약식문자내용에도 구조화 텍스트 함께 보관 (구버전 호환성 100% 유지)
             memo_lines = [f"[구분] {cat}" + (f" ({raw_prog})" if raw_prog and raw_prog != mapped_prog else "")]
-            if dt_val:
-                memo_lines.append(f"[퇴실/만기일] {dt_val}")
+            if contract_exp:
+                memo_lines.append(f"[계약만기일] {contract_exp}")
+            if desired_mv:
+                memo_lines.append(f"[퇴실/만기일] {desired_mv}")
+            elif contract_exp:
+                memo_lines.append(f"[퇴실/만기일] {contract_exp}")
             if cond_memo:
                 memo_lines.append(f"[보증금·조건] {cond_memo}")
-            if broker_str:
-                memo_lines.append(f"[의뢰부동산] {broker_str}")
-            if check_req:
-                memo_lines.append(f"[확인필요] {check_req}")
-            if summary_str:
-                memo_lines.append(f"[요약] {summary_str}")
+            if tenant_wish:
+                memo_lines.append(f"[임차인희망] {tenant_wish}")
+            if landlord_wish:
+                memo_lines.append(f"[임대인방침] {landlord_wish}")
+            if broker_adj:
+                memo_lines.append(f"[중개조정] {broker_adj}")
+            if action_plan:
+                memo_lines.append(f"[실무판단·조치사항] {action_plan}")
 
-            prev_exp = matched.get("expiry_date", "") if matched else ""
+            prev_exp = contract_exp or (matched.get("expiry_date", "") if matched else "")
             new_start = matched.get("start_date", "") if matched else ""
-            new_exp = dt_val if (cat == "재계약확정" and db.parse_date_safe(dt_val)) else prev_exp
+            dt_for_new = desired_mv or contract_exp
+            new_exp = dt_for_new if (cat == "재계약확정" and db.parse_date_safe(dt_for_new)) else prev_exp
 
             rec = db.upsert_renewal(
                 {
@@ -601,7 +702,13 @@ def apply_kakao_linked_updates(
                     "attachment_names": "; ".join(file_names),
                     "attachment_data": "",
                     "report_status": matched["report_status"] if matched else "미완료",
-                    "check_required": check_req,
+                    "check_required": action_plan,
+                    "contract_expiry_date": contract_exp,
+                    "desired_moveout_date": desired_mv,
+                    "tenant_wish": tenant_wish,
+                    "landlord_wish": landlord_wish,
+                    "broker_adjustment": broker_adj,
+                    "action_plan": action_plan,
                 }
             )
             saved_renewals.append(rec)
@@ -613,18 +720,20 @@ def apply_kakao_linked_updates(
                     upd_c["occupancy_status"] = "공실"
                     if not tname or "공실" in tname:
                         upd_c["tenant_name"] = "공실"
-                if cat == "재계약확정" and db.parse_date_safe(dt_val):
-                    upd_c["expiry_date"] = db.parse_date_safe(dt_val).isoformat()
+                if cat == "재계약확정" and db.parse_date_safe(dt_for_new):
+                    upd_c["expiry_date"] = db.parse_date_safe(dt_for_new).isoformat()
 
                 note_tag_parts = [f"[카톡 {today_iso[5:]} · {cat}]"]
-                if dt_val:
-                    note_tag_parts.append(dt_val)
-                if broker_str:
-                    note_tag_parts.append(f"의뢰:{broker_str}")
-                if check_req:
-                    note_tag_parts.append(f"확인필요:{check_req}")
-                elif summary_str:
-                    note_tag_parts.append(summary_str[:60])
+                if desired_mv:
+                    note_tag_parts.append(f"퇴실희망:{desired_mv}")
+                elif contract_exp:
+                    note_tag_parts.append(contract_exp)
+                if broker_adj:
+                    note_tag_parts.append(f"중개:{broker_adj[:40]}")
+                if action_plan:
+                    note_tag_parts.append(f"조치:{action_plan[:60]}")
+                elif tenant_wish:
+                    note_tag_parts.append(tenant_wish[:60])
                 new_note_line = " ".join(note_tag_parts)
                 old_note = str(matched.get("note") or "").strip()
                 if new_note_line not in old_note:
@@ -801,9 +910,10 @@ def render_kakao_upload_page(
             st.session_state["kk_draft"] = {
                 "unit_updates": [
                     {
-                        "반영": True, "동": "A동", "호수": "", "임차인명": "", "구분": "재계약협의",
-                        "진행상태": "연장협의중", "퇴실_또는_만기일": "", "보증금_조건메모": "",
-                        "확인필요사항": "", "의뢰부동산": "", "요약내용": "",
+                        "반영": True, "동": "A동", "호수": "", "임차인명": "", "현재상태_구분": "재계약협의",
+                        "계약서상_만기일": "", "퇴실_또는_이사희망일": "-", "진행중_임대조건": "",
+                        "임차인_희망사항": "", "임대인_희망사항": "", "중개업소_조정내용": "",
+                        "실무판단_및_조치사항": "", "진행상태": "연장협의중",
                     }
                 ],
                 "repair_updates": [
@@ -819,16 +929,57 @@ def render_kakao_upload_page(
             }
             st.session_state["kk_draft_ver"] = int(st.session_state.get("kk_draft_ver", 0)) + 1
 
-    # 2) 검토 및 수정 영역 (st.data_editor)
+    # 2) 실무 판단 요약 미리보기 카드 + 편집 가능한 표 (st.data_editor)
     draft = st.session_state.get("kk_draft")
     if isinstance(draft, dict):
         dver = int(st.session_state.get("kk_draft_ver", 0))
         st.divider()
         st.markdown(f"**분석 요약:** {draft.get('overall_summary', '')}")
-        st.caption("오인식된 항목은 표에서 직접 수정하거나 맨 앞 [반영] 체크를 해제한 뒤 저장하세요.")
+        st.caption("아래 호실별 실무 판단 카드를 먼저 확인하고, 수정이 필요한 항목만 표에서 클릭해 고친 뒤 저장하세요.")
 
-        st.markdown("#### ① 호실별 재계약 · 퇴실 · 공실 연계 목록")
-        u_df_init = pd.DataFrame(draft.get("unit_updates") or [], columns=UNIT_EDITOR_COLUMNS)
+        draft_units_raw = draft.get("unit_updates") or []
+        if draft_units_raw:
+            unit_lookup_prev = {
+                (str(u["dong"]).strip(), str(u["room"]).replace("호", "").strip()): u
+                for u in units
+            }
+            with st.expander(f"📋 호실별 실무 판단 미리보기 카드 ({len(draft_units_raw)}호)", expanded=True):
+                for u_row in draft_units_raw:
+                    d_p = _normalize_dong(u_row.get("동"))
+                    r_p = _normalize_room(u_row.get("호수"))
+                    if not r_p:
+                        continue
+                    m_u = unit_lookup_prev.get((d_p, r_p)) or {}
+                    cat_p = _normalize_category(u_row.get("현재상태_구분") or u_row.get("구분"))
+                    c_exp_p = str(u_row.get("계약서상_만기일") or m_u.get("expiry_date") or "-")
+                    d_mv_p = str(u_row.get("퇴실_또는_이사희망일") or "-")
+                    cond_p = str(u_row.get("진행중_임대조건") or "")
+                    fake_rec = {
+                        "contract_type": "카톡진행기록",
+                        "sms_content": f"[보증금·조건] {cond_p}" if cond_p else "",
+                    }
+                    lc_p = build_lease_comparison(m_u, fake_rec)
+                    st.markdown(
+                        _build_practical_card_html(
+                            room_label=f"{d_p} {r_p}호",
+                            tenant_name=str(u_row.get("임차인명") or m_u.get("tenant_name") or ""),
+                            cat_label=cat_p,
+                            prog_status=str(u_row.get("진행상태") or ""),
+                            is_done=(str(u_row.get("진행상태") or "") in COMPLETED_PROGRESS_SET),
+                            contract_exp=c_exp_p,
+                            desired_mv=d_mv_p,
+                            upload_date="저장 전 미리보기",
+                            lease_cmp=lc_p,
+                            tenant_wish=str(u_row.get("임차인_희망사항") or ""),
+                            landlord_wish=str(u_row.get("임대인_희망사항") or ""),
+                            broker_adj=str(u_row.get("중개업소_조정내용") or ""),
+                            action_plan=str(u_row.get("실무판단_및_조치사항") or ""),
+                        ),
+                        unsafe_allow_html=True,
+                    )
+
+        st.markdown("#### ① 호실별 실무 분류 · 편집 표 (클릭해 바로 수정 가능)")
+        u_df_init = pd.DataFrame(draft_units_raw, columns=UNIT_EDITOR_COLUMNS)
         if u_df_init.empty:
             u_df_init = pd.DataFrame(columns=UNIT_EDITOR_COLUMNS)
             u_df_init["반영"] = u_df_init["반영"].astype(bool)
@@ -843,13 +994,15 @@ def render_kakao_upload_page(
                 "동": st.column_config.SelectboxColumn("동", options=["A동", "B동"], default="A동", width="small"),
                 "호수": st.column_config.TextColumn("호수", width="small"),
                 "임차인명": st.column_config.TextColumn("임차인명", width="small"),
-                "구분": st.column_config.SelectboxColumn("구분", options=UNIT_CATEGORY_OPTIONS, default="재계약협의"),
-                "진행상태": st.column_config.TextColumn("진행상태"),
-                "퇴실_또는_만기일": st.column_config.TextColumn("퇴실/만기일"),
-                "보증금_조건메모": st.column_config.TextColumn("보증금·조건"),
-                "확인필요사항": st.column_config.TextColumn("확인필요"),
-                "의뢰부동산": st.column_config.TextColumn("의뢰부동산"),
-                "요약내용": st.column_config.TextColumn("요약내용", width="large"),
+                "현재상태_구분": st.column_config.SelectboxColumn("상태구분", options=UNIT_CATEGORY_OPTIONS, default="재계약협의"),
+                "계약서상_만기일": st.column_config.TextColumn("계약만기일"),
+                "퇴실_또는_이사희망일": st.column_config.TextColumn("퇴실·이사희망일"),
+                "진행중_임대조건": st.column_config.TextColumn("진행중 임대조건", width="medium"),
+                "임차인_희망사항": st.column_config.TextColumn("임차인 희망사항", width="medium"),
+                "임대인_희망사항": st.column_config.TextColumn("임대인 희망·방침", width="medium"),
+                "중개업소_조정내용": st.column_config.TextColumn("중개업소 조정내용", width="medium"),
+                "실무판단_및_조치사항": st.column_config.TextColumn("실무판단 및 조치사항", width="large"),
+                "진행상태": st.column_config.SelectboxColumn("진행상태", options=db.RENEWAL_STATUS_OPTIONS, default="연장협의중"),
             },
             key=f"kk_unit_editor_{dver}",
         )
@@ -981,7 +1134,196 @@ def show_kakao_sync_dialog(
 # ==============================================================================
 # 6. 카톡방 진행 · 완료 현황 전용 모달 (호별 상세 진행내용 · 최근일 순)
 # ==============================================================================
-COMPLETED_PROGRESS_SET = {"문자합의완료", "계약서작성완료", "임대차신고완료"}
+COMPLETED_PROGRESS_SET = {"문자합의완료", "계약서작성완료", "임대차신고완료", "완료"}
+
+
+def extract_practical_fields(rec: Dict[str, Any], matched_unit: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """신규 실무 컬럼과 구버전 sms_content 태그를 모두 통합해 4칸 실무 구조 데이터를 반환합니다."""
+    matched = matched_unit or {}
+    sms = str(rec.get("sms_content") or "")
+
+    def _tag(pat: str) -> str:
+        m = re.search(pat, sms)
+        return m.group(1).strip() if m else ""
+
+    c_exp = (
+        str(rec.get("contract_expiry_date") or "").strip()
+        or _tag(r"\[계약만기일\]\s*([^\n]+)")
+        or str(rec.get("prev_expiry_date") or "").strip()
+        or str(matched.get("expiry_date") or "").strip()
+        or "-"
+    )
+    d_mv = (
+        str(rec.get("desired_moveout_date") or "").strip()
+        or _tag(r"\[(?:퇴실희망일|퇴실/만기일|만기/퇴실일)\]\s*([^\n]+)")
+        or "-"
+    )
+    if d_mv == c_exp:
+        # 계약만기일과 동일한 날짜만 적힌 재계약 협의 등은 별도 퇴실희망일로 구분하지 않음(단 퇴실/조기퇴실이면 표시)
+        cat_tmp = _tag(r"\[구분\]\s*([^\n]+)")
+        if "퇴실" not in cat_tmp and "공실" not in cat_tmp:
+            d_mv = "-"
+
+    t_wish = (
+        str(rec.get("tenant_wish") or "").strip()
+        or _tag(r"\[임차인희망\]\s*([^\n]+)")
+        or _tag(r"\[요약\]\s*([^\n]+)")
+    )
+    if not t_wish and str(rec.get("contract_type") or "") != "카톡진행기록":
+        period_s = f"{rec.get('new_start_date') or '-'} ~ {rec.get('new_expiry_date') or '-'}"
+        t_wish = f"{rec.get('contract_type') or '연장'} ({period_s})"
+
+    l_wish = (
+        str(rec.get("landlord_wish") or "").strip()
+        or _tag(r"\[임대인방침\]\s*([^\n]+)")
+    )
+    b_adj = (
+        str(rec.get("broker_adjustment") or "").strip()
+        or _tag(r"\[중개조정\]\s*([^\n]+)")
+        or _tag(r"\[의뢰부동산\]\s*([^\n]+)")
+    )
+    a_plan = (
+        str(rec.get("action_plan") or "").strip()
+        or _tag(r"\[실무판단[·/\s]*조치사항\]\s*([^\n]+)")
+        or str(rec.get("check_required") or "").strip()
+        or _tag(r"\[확인필요\]\s*([^\n]+)")
+    )
+
+    is_early = False
+    c_dt = db.parse_date_safe(c_exp)
+    mv_dt = db.parse_date_safe(d_mv)
+    if c_dt and mv_dt and mv_dt < c_dt:
+        is_early = True
+
+    return {
+        "contract_expiry": c_exp or "-",
+        "desired_moveout": d_mv or "-",
+        "is_early_moveout": is_early,
+        "tenant_wish": t_wish or "-",
+        "landlord_wish": l_wish or "-",
+        "broker_adjustment": b_adj or "-",
+        "action_plan": a_plan or "-",
+    }
+
+
+def _build_practical_card_html(
+    room_label: str,
+    tenant_name: str,
+    cat_label: str,
+    prog_status: str,
+    is_done: bool,
+    contract_exp: str,
+    desired_mv: str,
+    upload_date: str,
+    lease_cmp: Dict[str, Any],
+    tenant_wish: str,
+    landlord_wish: str,
+    broker_adj: str,
+    action_plan: str,
+    extra_history_html: str = "",
+) -> str:
+    """앱 화면(업로드 미리보기 & 카톡 진행·완료 현황) 공용 4칸 실무 판단 카드 HTML을 생성합니다."""
+    has_action = bool(action_plan and action_plan.strip() not in ("", "-", "없음"))
+    accent = "#047857" if is_done else ("#DC2626" if has_action else "#2563EB")
+
+    cat_bg, cat_fg, cat_bd = "#EFF6FF", "#1D4ED8", "#93C5FD"
+    if "공실" in cat_label or "조기" in cat_label:
+        cat_bg, cat_fg, cat_bd = "#FEF2F2", "#B91C1C", "#FCA5A5"
+    elif "퇴실" in cat_label or "중개" in cat_label:
+        cat_bg, cat_fg, cat_bd = "#FFFBEB", "#92400E", "#FCD34D"
+    elif "확정" in cat_label or is_done:
+        cat_bg, cat_fg, cat_bd = "#ECFDF5", "#047857", "#6EE7B7"
+
+    phase_badge = (
+        '<span style="background:#ECFDF5;color:#047857;border:1px solid #6EE7B7;'
+        'padding:2px 8px;border-radius:999px;font-size:0.72rem;font-weight:800;">완료</span>'
+        if is_done
+        else '<span style="background:#EFF6FF;color:#1D4ED8;border:1px solid #93C5FD;'
+        'padding:2px 8px;border-radius:999px;font-size:0.72rem;font-weight:800;">진행중</span>'
+    )
+    cat_badge = (
+        f'<span style="background:{cat_bg};color:{cat_fg};border:1px solid {cat_bd};'
+        f'padding:2px 8px;border-radius:999px;font-size:0.72rem;font-weight:800;">{html_lib.escape(cat_label)}</span>'
+    )
+
+    dt_parts = [f"계약만기 <b>{html_lib.escape(contract_exp or '-')}</b>"]
+    if desired_mv and desired_mv != "-":
+        dt_parts.append(f"퇴실·이사희망 <b style='color:#B91C1C;'>{html_lib.escape(desired_mv)}</b>")
+    date_strip = " &nbsp;|&nbsp; ".join(dt_parts)
+
+    diff_tone = lease_cmp.get("diff_tone", "missing")
+    if diff_tone == "changed":
+        d_bg, d_fg, d_bd = "#EFF6FF", "#1D4ED8", "#93C5FD"
+    elif diff_tone == "freeze":
+        d_bg, d_fg, d_bd = "#ECFDF5", "#047857", "#6EE7B7"
+    else:
+        d_bg, d_fg, d_bd = "#F1F5F9", "#475569", "#CBD5E1"
+
+    cmp_bar = (
+        '<div style="display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);'
+        'align-items:center;gap:8px;background:#F8FAFC;border:1px solid #E2E8F0;'
+        'border-radius:8px;padding:7px 11px;margin-bottom:8px;">'
+        '<div>'
+        '<div style="font-size:0.7rem;font-weight:700;color:#475569;">현 임차인 조건</div>'
+        f'<div style="font-size:0.83rem;font-weight:800;color:#0F172A;margin-top:1px;">{html_lib.escape(lease_cmp.get("current_full", "-"))}</div>'
+        '</div>'
+        '<div style="text-align:center;">'
+        '<div style="font-size:0.88rem;font-weight:800;color:#64748B;line-height:1;">→</div>'
+        f'<span style="display:inline-block;margin-top:2px;background:{d_bg};color:{d_fg};'
+        f'border:1px solid {d_bd};border-radius:999px;padding:1px 8px;font-size:0.7rem;font-weight:800;white-space:nowrap;">'
+        f'{html_lib.escape(lease_cmp.get("diff_badge", "미기재"))}</span>'
+        '</div>'
+        '<div style="text-align:right;">'
+        '<div style="font-size:0.7rem;font-weight:700;color:#1D4ED8;">진행 중 조건</div>'
+        f'<div style="font-size:0.83rem;font-weight:800;color:#1E3A8A;margin-top:1px;">{html_lib.escape(lease_cmp.get("ongoing_full", "진행조건 미기재"))}</div>'
+        '</div>'
+        '</div>'
+    )
+
+    action_bg = "#FEF2F2" if has_action else "#F8FAFC"
+    action_bd = "#FCA5A5" if has_action else "#E2E8F0"
+    action_k = "#B91C1C" if has_action else "#334155"
+
+    grid_4 = (
+        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:7px;">'
+        '<div style="background:#FFFFFF;border:1px solid #E2E8F0;border-radius:7px;padding:7px 10px;">'
+        '<div style="font-size:0.72rem;font-weight:800;color:#1E3A8A;margin-bottom:2px;">임차인 희망사항</div>'
+        f'<div style="font-size:0.82rem;color:#0F172A;line-height:1.45;font-weight:500;">{html_lib.escape(tenant_wish or "-")}</div>'
+        '</div>'
+        '<div style="background:#FFFFFF;border:1px solid #E2E8F0;border-radius:7px;padding:7px 10px;">'
+        '<div style="font-size:0.72rem;font-weight:800;color:#0F766E;margin-bottom:2px;">임대인 희망·방침</div>'
+        f'<div style="font-size:0.82rem;color:#0F172A;line-height:1.45;font-weight:500;">{html_lib.escape(landlord_wish or "-")}</div>'
+        '</div>'
+        '<div style="background:#FFFFFF;border:1px solid #E2E8F0;border-radius:7px;padding:7px 10px;">'
+        '<div style="font-size:0.72rem;font-weight:800;color:#6D28D9;margin-bottom:2px;">중개업소 조정·의뢰내용</div>'
+        f'<div style="font-size:0.82rem;color:#0F172A;line-height:1.45;font-weight:500;">{html_lib.escape(broker_adj or "-")}</div>'
+        '</div>'
+        f'<div style="background:{action_bg};border:1px solid {action_bd};border-radius:7px;padding:7px 10px;">'
+        f'<div style="font-size:0.72rem;font-weight:800;color:{action_k};margin-bottom:2px;">실무 판단 및 즉시 조치사항</div>'
+        f'<div style="font-size:0.82rem;color:#0F172A;line-height:1.45;font-weight:700;">{html_lib.escape(action_plan or "-")}</div>'
+        '</div>'
+        '</div>'
+    )
+
+    return (
+        f'<div style="background:#FFFFFF;border:1px solid #E2E8F0;border-left:3.5px solid {accent};'
+        f'border-radius:10px;padding:12px 14px;margin-bottom:7px;box-shadow:0 1px 3px rgba(0,0,0,0.05);">'
+        f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;'
+        f'padding-bottom:7px;margin-bottom:8px;border-bottom:1px solid #F1F5F9;">'
+        f'<div><b style="font-size:0.97rem;color:#0F172A;">{html_lib.escape(room_label)}</b> '
+        f'<span style="font-weight:700;color:#334155;font-size:0.9rem;">{html_lib.escape(tenant_name)}</span> '
+        f'<span style="margin-left:4px;">{cat_badge}</span>'
+        f'<div style="font-size:0.77rem;color:#334155;margin-top:3px;">{date_strip}</div></div>'
+        f'<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">'
+        f'{phase_badge}'
+        f'<span style="font-size:0.74rem;font-weight:700;color:#334155;">{html_lib.escape(prog_status)}</span>'
+        f'<span style="font-size:0.73rem;color:#475569;">· {html_lib.escape(upload_date)}</span>'
+        f'</div></div>'
+        f'{cmp_bar}'
+        f'{grid_4}'
+        f'{extra_history_html}'
+        f'</div>'
+    )
 
 
 def _fmt_man_short(won: int) -> str:
@@ -1315,6 +1657,7 @@ def get_kakao_progress_room_groups(units: List[Dict[str, Any]]) -> List[Dict[str
 
         target_date_disp, target_date_sort = _extract_target_date_and_sort_key(latest, matched)
         lease_cmp = build_lease_comparison(matched, latest)
+        practical = extract_practical_fields(latest, matched)
 
         result.append(
             {
@@ -1331,6 +1674,7 @@ def get_kakao_progress_room_groups(units: List[Dict[str, Any]]) -> List[Dict[str
                 "category_label": cat_label,
                 "needs_check_text": chk_txt,
                 "lease_cmp": lease_cmp,
+                "practical": practical,
                 "records": recs,
                 "unit": matched,
             }
@@ -1460,68 +1804,37 @@ def render_kakao_progress_page(
                 else ""
             )
 
-            entries_html_parts: List[str] = []
-            for r_idx, rec in enumerate(g["records"]):
-                rec_dt = str(rec.get("created_at") or "")[:10] or "-"
-                rec_type = str(rec.get("contract_type") or "")
-                rec_prog = str(rec.get("progress_status") or "")
-                sep_style = "border-top:1px dashed #E2E8F0; margin-top:7px; padding-top:7px;" if r_idx > 0 else ""
-                entries_html_parts.append(
-                    f'<div style="{sep_style}">'
-                    f'<div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; '
-                    f'font-size:0.74rem; color:#64748B; margin-bottom:3px;">'
-                    f'<span><b>{html_lib.escape(rec_dt)}</b> · {html_lib.escape(rec_type)}</span>'
-                    f'<span style="font-weight:700; color:#334155;">상태: {html_lib.escape(rec_prog)}</span>'
-                    f'</div>'
-                    f'{_format_detail_lines_html(rec)}'
-                    f'</div>'
-                )
+            extra_hist_parts: List[str] = []
+            if len(g["records"]) > 1:
+                for prev_rec in g["records"][1:]:
+                    p_dt = str(prev_rec.get("created_at") or "")[:10] or "-"
+                    p_pf = extract_practical_fields(prev_rec, g.get("unit"))
+                    p_sum = p_pf["tenant_wish"] if p_pf["tenant_wish"] != "-" else p_pf["action_plan"]
+                    extra_hist_parts.append(
+                        f'<div style="font-size:0.76rem;color:#334155;margin-top:4px;padding-top:4px;'
+                        f'border-top:1px dashed #E2E8F0;">'
+                        f'<b>이전 기록 ({html_lib.escape(p_dt)})</b> · {html_lib.escape(str(prev_rec.get("progress_status") or ""))} — '
+                        f'{html_lib.escape(p_sum)}</div>'
+                    )
 
-            lc = g.get("lease_cmp") or {}
-            diff_tone = lc.get("diff_tone", "missing")
-            if diff_tone == "changed":
-                d_bg, d_fg, d_bd = "#EFF6FF", "#1D4ED8", "#93C5FD"
-            elif diff_tone == "freeze":
-                d_bg, d_fg, d_bd = "#ECFDF5", "#047857", "#6EE7B7"
-            else:
-                d_bg, d_fg, d_bd = "#F1F5F9", "#475569", "#CBD5E1"
-            cmp_bar_html = (
-                '<div style="display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); '
-                'align-items:center; gap:8px; background:#F8FAFC; border:1px solid #E2E8F0; '
-                'border-radius:8px; padding:8px 11px; margin-bottom:8px;">'
-                '<div>'
-                '<div style="font-size:0.71rem; font-weight:700; color:#475569;">현 임차인 조건</div>'
-                f'<div style="font-size:0.84rem; font-weight:800; color:#0F172A; margin-top:1px;">{html_lib.escape(lc.get("current_full", "-"))}</div>'
-                '</div>'
-                '<div style="text-align:center;">'
-                '<div style="font-size:0.9rem; font-weight:800; color:#64748B; line-height:1;">→</div>'
-                f'<span style="display:inline-block; margin-top:3px; background:{d_bg}; color:{d_fg}; '
-                f'border:1px solid {d_bd}; border-radius:999px; padding:1px 8px; font-size:0.7rem; font-weight:800; white-space:nowrap;">'
-                f'{html_lib.escape(lc.get("diff_badge", "미기재"))}</span>'
-                '</div>'
-                '<div style="text-align:right;">'
-                '<div style="font-size:0.71rem; font-weight:700; color:#1D4ED8;">진행 중 조건</div>'
-                f'<div style="font-size:0.84rem; font-weight:800; color:#1E3A8A; margin-top:1px;">{html_lib.escape(lc.get("ongoing_full", "진행조건 미기재"))}</div>'
-                '</div>'
-                '</div>'
-            )
-
+            pf = g.get("practical") or extract_practical_fields(g["records"][0], g.get("unit"))
             st.markdown(
-                f'<div style="background:#FFFFFF; border:1px solid #E2E8F0; border-left:3px solid {accent}; '
-                f'border-radius:10px; padding:12px 15px; margin-bottom:6px; box-shadow:0 1px 3px rgba(0,0,0,0.05);">'
-                f'<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; '
-                f'padding-bottom:7px; margin-bottom:7px; border-bottom:1px solid #F1F5F9;">'
-                f'<div><b style="font-size:0.96rem; color:#0F172A;">{html_lib.escape(g["room_label"])}</b> '
-                f'<span style="font-weight:700; color:#334155; font-size:0.9rem;">{html_lib.escape(g["tenant_name"])}</span> '
-                f'<span style="font-size:0.78rem; color:#334155; margin-left:4px;">({html_lib.escape(g["category_label"])} · 만기/퇴실 {html_lib.escape(g.get("target_date", "-"))})</span></div>'
-                f'<div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">'
-                f'{phase_badge}{chk_badge}'
-                f'<span style="font-size:0.74rem; color:#475569;">업로드 {html_lib.escape(g["latest_date"])}</span>'
-                f'</div>'
-                f'</div>'
-                f'{cmp_bar_html}'
-                f'{"".join(entries_html_parts)}'
-                f'</div>',
+                _build_practical_card_html(
+                    room_label=g["room_label"],
+                    tenant_name=g["tenant_name"],
+                    cat_label=g["category_label"],
+                    prog_status=g["progress_status"],
+                    is_done=is_done,
+                    contract_exp=pf["contract_expiry"],
+                    desired_mv=pf["desired_moveout"],
+                    upload_date=f"업로드 {g['latest_date']}",
+                    lease_cmp=g.get("lease_cmp") or {},
+                    tenant_wish=pf["tenant_wish"],
+                    landlord_wish=pf["landlord_wish"],
+                    broker_adj=pf["broker_adjustment"],
+                    action_plan=pf["action_plan"],
+                    extra_history_html="".join(extra_hist_parts),
+                ),
                 unsafe_allow_html=True,
             )
 

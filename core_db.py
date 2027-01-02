@@ -186,11 +186,20 @@ def init_tables() -> None:
         if r_col not in rep_cols:
             cur.execute(r_ddl)
 
-    # renewals 테이블에 확인필요 메모 컬럼 안전 추가
+    # renewals 테이블에 실무 정밀 분류 컬럼 안전 추가 (기존 데이터 100% 하위 호환)
     cur.execute("PRAGMA table_info(renewals)")
     rn_cols = {row[1] for row in cur.fetchall()}
-    if "check_required" not in rn_cols:
-        cur.execute("ALTER TABLE renewals ADD COLUMN check_required TEXT DEFAULT ''")
+    for rn_col, rn_ddl in [
+        ("check_required", "ALTER TABLE renewals ADD COLUMN check_required TEXT DEFAULT ''"),
+        ("contract_expiry_date", "ALTER TABLE renewals ADD COLUMN contract_expiry_date TEXT DEFAULT ''"),
+        ("desired_moveout_date", "ALTER TABLE renewals ADD COLUMN desired_moveout_date TEXT DEFAULT ''"),
+        ("tenant_wish", "ALTER TABLE renewals ADD COLUMN tenant_wish TEXT DEFAULT ''"),
+        ("landlord_wish", "ALTER TABLE renewals ADD COLUMN landlord_wish TEXT DEFAULT ''"),
+        ("broker_adjustment", "ALTER TABLE renewals ADD COLUMN broker_adjustment TEXT DEFAULT ''"),
+        ("action_plan", "ALTER TABLE renewals ADD COLUMN action_plan TEXT DEFAULT ''"),
+    ]:
+        if rn_col not in rn_cols:
+            cur.execute(rn_ddl)
 
     # 기존 contracts 테이블에 신규 컬럼 안전 추가 (기존 데이터 100% 보존)
     cur.execute("PRAGMA table_info(contracts)")
@@ -1033,9 +1042,11 @@ def delete_schedule(schedule_id: int) -> None:
 RENEWAL_STATUS_OPTIONS = [
     "만기임박(협의전)",
     "연장협의중",
+    "퇴실·중개진행중",
     "문자합의완료",
     "계약서작성완료",
     "임대차신고완료",
+    "완료",
 ]
 
 RENEWAL_TYPE_OPTIONS = [
@@ -1046,18 +1057,20 @@ RENEWAL_TYPE_OPTIONS = [
 
 
 def extract_needs_check(rec: Optional[Dict[str, Any]]) -> str:
-    """재계약/카톡 진행 레코드에서 '확인필요' 사항이 있으면 텍스트를 반환합니다."""
+    """재계약/카톡 진행 레코드에서 '확인필요' 또는 '실무판단·조치사항'이 있으면 텍스트를 반환합니다."""
     if not rec:
         return ""
-    direct = str(rec.get("check_required") or rec.get("확인필요사항") or "").strip()
-    if direct and direct not in ("없음", "-", "해당없음", "X", "x"):
-        return direct
+    for k in ("check_required", "확인필요사항", "action_plan", "실무판단_및_조치사항"):
+        direct = str(rec.get(k) or "").strip()
+        if direct and direct not in ("없음", "-", "해당없음", "X", "x"):
+            return direct
     sms = str(rec.get("sms_content") or rec.get("약식문자내용") or "")
-    m = re.search(r"\[확인필요\]\s*([^\n]+)", sms)
-    if m:
-        val = m.group(1).strip()
-        if val and val not in ("없음", "-", "해당없음", "X", "x"):
-            return val
+    for pat in (r"\[실무판단[·/\s]*조치사항\]\s*([^\n]+)", r"\[확인필요\]\s*([^\n]+)"):
+        m = re.search(pat, sms)
+        if m:
+            val = m.group(1).strip()
+            if val and val not in ("없음", "-", "해당없음", "X", "x"):
+                return val
     return ""
 
 
@@ -1137,8 +1150,14 @@ def upsert_renewal(rec: Dict[str, Any]) -> Dict[str, Any]:
     if rep_stat not in ("미완료", "완료", "대상아님"):
         rep_stat = "미완료"
     check_req = str(rec.get("check_required") or rec.get("확인필요사항") or "").strip()
+    contract_exp = str(rec.get("contract_expiry_date") or rec.get("계약서상_만기일") or prev_expiry or "").strip()
+    desired_mv = str(rec.get("desired_moveout_date") or rec.get("퇴실희망일") or rec.get("퇴실_또는_이사희망일") or "").strip()
+    tenant_wish = str(rec.get("tenant_wish") or rec.get("임차인_희망사항") or "").strip()
+    landlord_wish = str(rec.get("landlord_wish") or rec.get("임대인_희망사항") or "").strip()
+    broker_adj = str(rec.get("broker_adjustment") or rec.get("중개업소_조정내용") or "").strip()
+    action_plan = str(rec.get("action_plan") or rec.get("실무판단_및_조치사항") or "").strip()
     if not check_req:
-        check_req = extract_needs_check({"sms_content": sms_content})
+        check_req = action_plan or extract_needs_check({"sms_content": sms_content})
 
     conn = get_db()
     conn.execute(
@@ -1148,8 +1167,10 @@ def upsert_renewal(rec: Dict[str, Any]) -> Dict[str, Any]:
             prev_expiry_date, new_start_date, new_expiry_date,
             deposit, rent, maintenance_fee, progress_status,
             sms_content, attachment_names, attachment_data,
-            report_status, created_at, check_required
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            report_status, created_at, check_required,
+            contract_expiry_date, desired_moveout_date,
+            tenant_wish, landlord_wish, broker_adjustment, action_plan
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(history_id) DO UPDATE SET
             dong = excluded.dong,
             room = excluded.room,
@@ -1167,7 +1188,13 @@ def upsert_renewal(rec: Dict[str, Any]) -> Dict[str, Any]:
             attachment_data = excluded.attachment_data,
             report_status = excluded.report_status,
             created_at = excluded.created_at,
-            check_required = excluded.check_required
+            check_required = excluded.check_required,
+            contract_expiry_date = excluded.contract_expiry_date,
+            desired_moveout_date = excluded.desired_moveout_date,
+            tenant_wish = excluded.tenant_wish,
+            landlord_wish = excluded.landlord_wish,
+            broker_adjustment = excluded.broker_adjustment,
+            action_plan = excluded.action_plan
         """,
         (
             history_id, dong, room, tenant_name, contract_type,
@@ -1175,6 +1202,8 @@ def upsert_renewal(rec: Dict[str, Any]) -> Dict[str, Any]:
             deposit, rent, maint, progress,
             sms_content, att_names, att_data,
             rep_stat, created_at, check_req,
+            contract_exp, desired_mv,
+            tenant_wish, landlord_wish, broker_adj, action_plan,
         ),
     )
     conn.commit()
