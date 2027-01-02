@@ -11,7 +11,7 @@ import core_db as db
 import core_kakao as kakao_mod
 import core_renewals as renewals_mod
 
-PRINT_VER = "1.0"
+PRINT_VER = "1.1"
 
 PRINTABLE_PAGES = {
     "총괄 대시보드",
@@ -335,6 +335,64 @@ def _build_a4_html(
   }}
   table.rep-tbl.compact {{
     font-size: 7.8pt;
+  }}
+  table.rep-tbl.kp-tbl {{
+    font-size: {"8.7pt" if is_land else "8.1pt"};
+    table-layout: fixed;
+  }}
+  table.rep-tbl.kp-tbl th {{
+    padding: 5px 4px;
+    font-size: {"8.5pt" if is_land else "7.9pt"};
+  }}
+  table.rep-tbl.kp-tbl td {{
+    padding: 5px 4px;
+    line-height: 1.38;
+    word-break: keep-all;
+    overflow-wrap: break-word;
+  }}
+  .cmp-cur-ln {{
+    color: {c_muted};
+    font-size: {"8.0pt" if is_land else "7.5pt"};
+    font-weight: 600;
+  }}
+  .cmp-cur-ln b {{
+    color: #0F172A;
+    font-weight: 700;
+  }}
+  .cmp-ong-ln {{
+    color: {"#111827" if is_bw else "#1D4ED8"};
+    font-size: {"8.2pt" if is_land else "7.7pt"};
+    font-weight: 800;
+    margin-top: 2px;
+  }}
+  .cmp-bar {{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    background: {c_kpi_bg};
+    border: 1px solid {c_border};
+    border-radius: 5px;
+    padding: 6px 9px;
+    margin-bottom: 6px;
+  }}
+  .cmp-bar-k {{
+    font-size: 7.4pt;
+    font-weight: 700;
+    color: {c_muted};
+  }}
+  .cmp-bar-v {{
+    font-size: 8.6pt;
+    font-weight: 800;
+    color: #0F172A;
+    margin-top: 1px;
+  }}
+  .cmp-bar-v.ong {{
+    color: {"#111827" if is_bw else "#1E3A8A"};
+  }}
+  .cmp-bar-mid {{
+    text-align: center;
+    padding: 0 4px;
   }}
   table.rep-tbl thead {{
     display: table-header-group;
@@ -816,36 +874,79 @@ def _build_kakao_progress_report(
         ("확인필요", f"{chk_cnt}호", "추가 확인·조치 요망"),
     ]
 
-    # 1) 호별 한눈에 요약표
+    # 1) 호별 한눈에 요약표 (만기·퇴실일 빠른 순 · 8열 레이아웃 자동 최적화)
     sum_trs = []
     for g in shown:
         st_b = '<span class="badge b-green">완료</span>' if g["is_done"] else '<span class="badge b-blue">진행중</span>'
-        chk_b = f'<span class="badge b-red">{_esc(g["needs_check_text"][:26])}</span>' if g.get("needs_check_text") else "-"
+        chk_b = f'<span class="badge b-red" style="white-space:normal;border-radius:5px;display:inline-block;text-align:left;line-height:1.3;">{_esc(g["needs_check_text"])}</span>' if g.get("needs_check_text") else "-"
+        lc = g.get("lease_cmp") or {}
+        dtone = lc.get("diff_tone", "missing")
+        dbadge_cls = "b-blue" if dtone == "changed" else ("b-green" if dtone == "freeze" else "b-gray")
+        cmp_cell = (
+            f'<div class="cmp-cur-ln">현) <b>{_esc(lc.get("current_short", "-"))}</b></div>'
+            f'<div class="cmp-ong-ln">진) {_esc(lc.get("ongoing_short", "진행조건 미기재"))} '
+            f'<span class="badge {dbadge_cls}" style="font-size:6.8pt;padding:0 5px;margin-left:2px;">{_esc(lc.get("diff_badge", "미기재"))}</span>'
+            f'</div>'
+        )
         sum_trs.append(
             f'<tr>'
             f'<td class="ctr"><b>{_esc(g["room_label"])}</b></td>'
             f'<td class="ctr">{_esc(g["tenant_name"])}</td>'
             f'<td class="ctr">{_esc(g["category_label"])}</td>'
-            f'<td class="ctr">{st_b} {_esc(g["progress_status"])}</td>'
-            f'<td class="ctr">{chk_b}</td>'
-            f'<td class="ctr">{_esc(g["latest_date"])}</td>'
+            f'<td class="ctr">{_esc(g.get("target_date") or "-")}</td>'
+            f'<td>{cmp_cell}</td>'
+            f'<td class="ctr">{st_b}<br/><span style="font-size:7.2pt;">{_esc(g["progress_status"])}</span></td>'
+            f'<td style="font-size:7.4pt;">{chk_b}</td>'
+            f'<td class="ctr" style="font-size:7.5pt;">{_esc(g["latest_date"])}</td>'
             f'</tr>'
         )
     if not sum_trs:
-        sum_trs.append('<tr><td colspan="6" class="ctr" style="padding:12px;">선택한 필터에 해당하는 호실이 없습니다.</td></tr>')
+        sum_trs.append('<tr><td colspan="8" class="ctr" style="padding:12px;">선택한 필터에 해당하는 호실이 없습니다.</td></tr>')
 
     overview_tbl = (
-        '<div class="sec-h">1. 호별 진행·완료 요약표 (최신순)</div>'
-        '<table class="rep-tbl">'
-        '<thead><tr><th>동·호실</th><th>임차인</th><th>구분</th><th>진행상태</th><th>확인필요 사항</th><th>최근일</th></tr></thead>'
+        '<div class="sec-h">1. 호별 진행·완료 요약표 (만기·퇴실일 빠른 순)</div>'
+        '<table class="rep-tbl kp-tbl">'
+        '<colgroup>'
+        '<col style="width:9%;"/>'
+        '<col style="width:7.5%;"/>'
+        '<col style="width:8.5%;"/>'
+        '<col style="width:10.5%;"/>'
+        '<col style="width:24.5%;"/>'
+        '<col style="width:11%;"/>'
+        '<col style="width:20%;"/>'
+        '<col style="width:9%;"/>'
+        '</colgroup>'
+        '<thead><tr>'
+        '<th>동·호실</th><th>임차인</th><th>구분</th><th>만기·퇴실일</th>'
+        '<th>임대조건 비교 (현→진행)</th><th>진행상태</th><th>확인필요 사항</th><th>업로드일</th>'
+        '</tr></thead>'
         f'<tbody>{"".join(sum_trs)}</tbody></table>'
     )
 
-    # 2) 호별 상세 진행 내역 (각 호실 블록 단위 page-break-inside: avoid)
+    # 2) 호별 상세 진행 내역 (각 호실 블록 상단에 2단 미니 비교 바 포함 · page-break-inside: avoid)
     detail_blocks = []
     for g in shown:
         st_b = '<span class="badge b-green">완료</span>' if g["is_done"] else '<span class="badge b-blue">진행중</span>'
         chk_b = ' <span class="badge b-red">확인필요</span>' if g.get("needs_check_text") else ""
+        lc = g.get("lease_cmp") or {}
+        dtone = lc.get("diff_tone", "missing")
+        dbadge_cls = "b-blue" if dtone == "changed" else ("b-green" if dtone == "freeze" else "b-gray")
+        cmp_bar = (
+            '<div class="cmp-bar">'
+            '<div>'
+            '<div class="cmp-bar-k">현 임차인 조건</div>'
+            f'<div class="cmp-bar-v">{_esc(lc.get("current_full", "-"))}</div>'
+            '</div>'
+            '<div class="cmp-bar-mid">'
+            '<div style="font-weight:800;font-size:9.5pt;line-height:1;">→</div>'
+            f'<span class="badge {dbadge_cls}" style="margin-top:2px;">{_esc(lc.get("diff_full", "진행조건 미기재"))}</span>'
+            '</div>'
+            '<div style="text-align:right;">'
+            '<div class="cmp-bar-k">진행 중 조건</div>'
+            f'<div class="cmp-bar-v ong">{_esc(lc.get("ongoing_full", "진행조건 미기재"))}</div>'
+            '</div>'
+            '</div>'
+        )
         entries = []
         for rec in g["records"]:
             rec_dt = str(rec.get("created_at") or "")[:10] or "-"
@@ -870,9 +971,10 @@ def _build_kakao_progress_report(
             f'<div class="room-block">'
             f'<div class="room-block-head">'
             f'<div class="room-block-title">{_esc(g["room_label"])} · {_esc(g["tenant_name"])} '
-            f'<span style="font-weight:600;color:#475569;font-size:8.6pt;">({_esc(g["category_label"])})</span></div>'
-            f'<div>{st_b}{chk_b} <span class="room-block-meta" style="margin-left:4px;">최근 {_esc(g["latest_date"])}</span></div>'
+            f'<span style="font-weight:600;color:#475569;font-size:8.4pt;">({_esc(g["category_label"])} · 만기/퇴실 {_esc(g.get("target_date") or "-")})</span></div>'
+            f'<div>{st_b}{chk_b} <span class="room-block-meta" style="margin-left:4px;">업로드 {_esc(g["latest_date"])}</span></div>'
             f'</div>'
+            f'{cmp_bar}'
             f'{"".join(entries)}'
             f'</div>'
         )

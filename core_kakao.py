@@ -44,7 +44,7 @@ except Exception:
     ImageOps = None
     HAS_PIL = False
 
-KAKAO_VER = "9.2"
+KAKAO_VER = "9.3"
 
 GEMINI_MODEL_CANDIDATES = [
     "gemini-3.5-flash-lite",
@@ -984,8 +984,293 @@ def show_kakao_sync_dialog(
 COMPLETED_PROGRESS_SET = {"문자합의완료", "계약서작성완료", "임대차신고완료"}
 
 
+def _fmt_man_short(won: int) -> str:
+    """원 단위 금액을 간결한 만원/억 표기로 변환합니다 (예: 80000000 -> '8,000만', 110000000 -> '1억 1,000만')."""
+    v = db.parse_int_safe(won)
+    if v <= 0:
+        return "0"
+    man = v / 10000.0
+    if man >= 10000:
+        eok = int(man // 10000)
+        rem = int(round(man - eok * 10000))
+        return f"{eok}억 {rem:,}만" if rem > 0 else f"{eok}억"
+    if abs(man - round(man)) < 1e-6:
+        return f"{int(round(man)):,}만"
+    return f"{man:,.1f}만"
+
+
+def _fmt_man_num(won: int) -> str:
+    """슬래시 표기용 숫자만 반환합니다 (예: 30000000 -> '3,000', 350000 -> '35')."""
+    v = db.parse_int_safe(won)
+    if v <= 0:
+        return "0"
+    man = v / 10000.0
+    if abs(man - round(man)) < 1e-6:
+        return f"{int(round(man)):,}"
+    return f"{man:,.1f}"
+
+
+def _fmt_lease_display(
+    dep: Optional[int],
+    rent: Optional[int],
+    mfee: Optional[int],
+    compact: bool = False,
+) -> str:
+    """보증금·월세·관리비를 가독성 높게 포맷합니다."""
+    if dep is None and rent is None and mfee is None:
+        return "진행조건 미기재"
+    d = db.parse_int_safe(dep or 0)
+    r = db.parse_int_safe(rent or 0)
+    m = db.parse_int_safe(mfee or 0) if mfee is not None else None
+
+    if r == 0 and d > 0:
+        base = f"전세 {_fmt_man_short(d)}"
+        if m and m > 0:
+            return f"{base} (관{_fmt_man_num(m)})" if compact else f"{base} / 관 {_fmt_man_short(m)}"
+        return base
+
+    if compact:
+        parts = [_fmt_man_num(d), _fmt_man_num(r)]
+        if m is not None and m > 0:
+            parts.append(f"관{_fmt_man_num(m)}")
+        return " / ".join(parts)
+
+    parts_full = [f"보 {_fmt_man_short(d)}", f"월 {_fmt_man_short(r)}"]
+    if m is not None and m > 0:
+        parts_full.append(f"관 {_fmt_man_short(m)}")
+    return " / ".join(parts_full)
+
+
+def _parse_korean_won(expr: str) -> Optional[int]:
+    """'1억 1,000만', '5천만', '7,850만', '5000' 같은 한국어 금액 표현을 원 단위로 변환합니다."""
+    s = str(expr or "").replace(",", "").replace(" ", "").replace("원", "").strip()
+    if not s:
+        return None
+    total = 0.0
+    matched_any = False
+
+    m_eok = re.search(r"(\d+(?:\.\d+)?)억", s)
+    if m_eok:
+        total += float(m_eok.group(1)) * 100_000_000
+        s = s[m_eok.end():]
+        matched_any = True
+
+    m_cheon = re.search(r"(\d+(?:\.\d+)?)천만?", s)
+    if m_cheon:
+        total += float(m_cheon.group(1)) * 10_000_000
+        s = s[m_cheon.end():]
+        matched_any = True
+
+    m_man = re.search(r"(\d+(?:\.\d+)?)만", s)
+    if m_man:
+        total += float(m_man.group(1)) * 10_000
+        matched_any = True
+    elif not matched_any:
+        m_num = re.match(r"^(\d+(?:\.\d+)?)$", s)
+        if m_num:
+            val = float(m_num.group(1))
+            total = val if val >= 100_000 else val * 10_000
+            matched_any = True
+
+    return int(round(total)) if matched_any and total > 0 else None
+
+
+def _extract_ongoing_lease_terms(latest_rec: Dict[str, Any]) -> Dict[str, Any]:
+    """최신 카톡 진행기록 또는 재계약 레코드에서 진행 중인 보증금/월세/관리비 조건을 추출합니다."""
+    ctype = str(latest_rec.get("contract_type") or "").strip()
+    sms_raw = str(latest_rec.get("sms_content") or "")
+
+    # 1) 정식재계약 / 약식문자연장 레코드는 구조화된 숫자 컬럼 우선 사용
+    if ctype != "카톡진행기록":
+        dep = db.parse_int_safe(latest_rec.get("deposit", 0))
+        rent = db.parse_int_safe(latest_rec.get("rent", 0))
+        mfee = db.parse_int_safe(latest_rec.get("maintenance_fee", 0))
+        if dep > 0 or rent > 0 or mfee > 0:
+            return {
+                "has_terms": True,
+                "dep": dep,
+                "rent": rent,
+                "mfee": mfee,
+                "raw_memo": "",
+                "is_banjeonse_hint": False,
+            }
+
+    # 2) 카톡진행기록은 [보증금·조건] 태그 우선 파싱 (없으면 전체 요약 텍스트 보조 검색)
+    m_cond = re.search(r"\[(?:보증금[·/\s]*조건|조건)\]\s*([^\n]+)", sms_raw)
+    cond_txt = m_cond.group(1).strip() if m_cond else ""
+    if not cond_txt:
+        return {"has_terms": False, "dep": None, "rent": None, "mfee": None, "raw_memo": "", "is_banjeonse_hint": False}
+
+    # 괄호 안 부연/과거 메모 제거 후 핵심 수치 파싱 (예: '(4월 대출 연장 시 8,000만 원 기재)' 오인식 방지)
+    core_txt = re.sub(r"\([^)]*\)", " ", cond_txt).strip()
+    if any(k in core_txt for k in ("미기재", "미정", "미확인")) and not re.search(r"\d", core_txt):
+        return {"has_terms": False, "dep": None, "rent": None, "mfee": None, "raw_memo": cond_txt, "is_banjeonse_hint": False}
+
+    is_banjeonse_hint = "반전세" in cond_txt
+    dep: Optional[int] = None
+    rent: Optional[int] = None
+    mfee: Optional[int] = None
+
+    # 패턴 A: '5000/30/10' 또는 '5,000 / 30 / 10' 숫자 슬래시 축약형
+    m_slash3 = re.search(r"(?<!\d)(\d[\d,]{1,5})\s*/\s*(\d[\d,]{0,3})\s*/\s*(\d[\d,]{0,2})(?!\d)", core_txt)
+    if m_slash3:
+        dep = _parse_korean_won(m_slash3.group(1))
+        rent = _parse_korean_won(m_slash3.group(2))
+        mfee = _parse_korean_won(m_slash3.group(3))
+    else:
+        # 패턴 B: 항목 라벨형 ('보증금 5,000만 / 월 30만 / 관리비 10만', '전세 7,500만 원', '7,850만 원')
+        m_dep = re.search(
+            r"(?:보증금|전세|보)\s*([0-9,]+\s*억(?:\s*[0-9,]+\s*천?\s*만?)?|[0-9,]+(?:\.[0-9]+)?\s*천\s*만?|[0-9,]+(?:\.[0-9]+)?\s*만?)",
+            core_txt,
+        )
+        if m_dep:
+            dep = _parse_korean_won(m_dep.group(1))
+        else:
+            m_lead = re.match(
+                r"^\s*([0-9,]+\s*억(?:\s*[0-9,]+\s*천?\s*만?)?|[0-9,]+(?:\.[0-9]+)?\s*천\s*만?|[0-9,]+(?:\.[0-9]+)?\s*만)",
+                core_txt,
+            )
+            if m_lead:
+                dep = _parse_korean_won(m_lead.group(1))
+
+        m_rent = re.search(r"(?:월세|월)\s*([0-9,]+(?:\.[0-9]+)?)\s*만?", core_txt)
+        if m_rent:
+            rent = _parse_korean_won(m_rent.group(1))
+        elif "전세" in core_txt and "반전세" not in core_txt:
+            rent = 0
+
+        m_mfee = re.search(r"(?:관리비|관)\s*([0-9,]+(?:\.[0-9]+)?)\s*만?", core_txt)
+        if m_mfee:
+            mfee = _parse_korean_won(m_mfee.group(1))
+
+        # 패턴 C: '5000/30' 2단 축약형 (보증금/월세)
+        if dep is None and rent is None:
+            m_slash2 = re.search(r"(?<!\d)(\d[\d,]{1,5})\s*/\s*(\d[\d,]{0,3})(?!\d)", core_txt)
+            if m_slash2:
+                dep = _parse_korean_won(m_slash2.group(1))
+                rent = _parse_korean_won(m_slash2.group(2))
+
+    has_terms = (dep is not None) or (rent is not None) or (mfee is not None)
+    return {
+        "has_terms": has_terms,
+        "dep": dep,
+        "rent": rent,
+        "mfee": mfee,
+        "raw_memo": cond_txt,
+        "is_banjeonse_hint": is_banjeonse_hint,
+    }
+
+
+def build_lease_comparison(unit: Dict[str, Any], latest_rec: Dict[str, Any]) -> Dict[str, Any]:
+    """현 임차인 계약 조건(메인 39가구)과 진행 중 조건(카톡/재계약)을 매칭해 비교·증감 결과를 반환합니다."""
+    cur_dep = db.parse_int_safe(unit.get("deposit", 0))
+    cur_rent = db.parse_int_safe(unit.get("rent", 0))
+    cur_mfee = db.parse_int_safe(unit.get("maintenance_fee", 0))
+
+    cur_full = _fmt_lease_display(cur_dep, cur_rent, cur_mfee, compact=False) if (cur_dep or cur_rent or cur_mfee) else "현 계약 미등록"
+    cur_short = _fmt_lease_display(cur_dep, cur_rent, cur_mfee, compact=True) if (cur_dep or cur_rent or cur_mfee) else "-"
+
+    parsed = _extract_ongoing_lease_terms(latest_rec)
+    if not parsed["has_terms"]:
+        return {
+            "current_full": cur_full,
+            "current_short": cur_short,
+            "ongoing_full": "진행조건 미기재",
+            "ongoing_short": "진행조건 미기재",
+            "diff_badge": "미기재",
+            "diff_full": "진행조건 미기재",
+            "diff_tone": "missing",  # missing | freeze | changed
+            "raw_memo": parsed.get("raw_memo", ""),
+        }
+
+    new_dep = parsed["dep"] if parsed["dep"] is not None else cur_dep
+    new_rent = parsed["rent"] if parsed["rent"] is not None else (0 if cur_rent == 0 else cur_rent)
+    new_mfee_explicit = parsed["mfee"]
+    new_mfee_disp = new_mfee_explicit if new_mfee_explicit is not None else (cur_mfee if new_rent == cur_rent and new_dep == cur_dep else None)
+
+    ong_full = _fmt_lease_display(new_dep, new_rent, new_mfee_disp, compact=False)
+    ong_short = _fmt_lease_display(new_dep, new_rent, new_mfee_disp, compact=True)
+    if parsed.get("is_banjeonse_hint") and "반전세" not in ong_full:
+        ong_full += " (반전세)"
+
+    dep_diff = new_dep - cur_dep
+    rent_diff = new_rent - cur_rent
+    mfee_diff = (new_mfee_explicit - cur_mfee) if new_mfee_explicit is not None else 0
+
+    conv_label = ""
+    if cur_rent == 0 and new_rent > 0:
+        conv_label = "반전세 전환" if (parsed.get("is_banjeonse_hint") or new_dep >= 30_000_000) else "월세 전환"
+    elif cur_rent > 0 and new_rent == 0 and new_dep > cur_dep:
+        conv_label = "전세 전환"
+
+    full_parts: List[str] = []
+    short_parts: List[str] = []
+    if dep_diff != 0:
+        sign = "+" if dep_diff > 0 else "-"
+        arrow = "▲" if dep_diff > 0 else "▼"
+        full_parts.append(f"보증금 {sign}{_fmt_man_short(abs(dep_diff))}")
+        short_parts.append(f"{arrow}{_fmt_man_short(abs(dep_diff))}")
+    if conv_label:
+        full_parts.append(conv_label)
+        short_parts.append(conv_label.replace(" 전환", ""))
+    elif rent_diff != 0:
+        sign = "+" if rent_diff > 0 else "-"
+        arrow = "▲" if rent_diff > 0 else "▼"
+        full_parts.append(f"월세 {sign}{_fmt_man_short(abs(rent_diff))}")
+        short_parts.append(f"월{arrow}{_fmt_man_short(abs(rent_diff))}")
+    if mfee_diff != 0 and not conv_label:
+        sign = "+" if mfee_diff > 0 else "-"
+        full_parts.append(f"관리비 {sign}{_fmt_man_short(abs(mfee_diff))}")
+        if not short_parts:
+            arrow = "▲" if mfee_diff > 0 else "▼"
+            short_parts.append(f"관{arrow}{_fmt_man_short(abs(mfee_diff))}")
+
+    if not full_parts:
+        diff_badge = "동결"
+        diff_full = "동결 (현 조건 유지)"
+        diff_tone = "freeze"
+    else:
+        diff_badge = "·".join(short_parts[:2])
+        diff_full = " · ".join(full_parts)
+        diff_tone = "changed"
+
+    return {
+        "current_full": cur_full,
+        "current_short": cur_short,
+        "ongoing_full": ong_full,
+        "ongoing_short": ong_short,
+        "diff_badge": diff_badge,
+        "diff_full": diff_full,
+        "diff_tone": diff_tone,
+        "raw_memo": parsed.get("raw_memo", ""),
+    }
+
+
+def _extract_target_date_and_sort_key(latest_rec: Dict[str, Any], matched_unit: Dict[str, Any]) -> Tuple[str, str]:
+    """만기·퇴실일 표시 문자열과 오름차순 정렬키('YYYY-MM-DD')를 반환합니다."""
+    sms_raw = str(latest_rec.get("sms_content") or "")
+    m_dt = re.search(r"\[(?:퇴실/만기일|만기/퇴실일|만기일|퇴실일)\]\s*([^\n]+)", sms_raw)
+    raw = (
+        (m_dt.group(1).strip() if m_dt else "")
+        or str(latest_rec.get("new_expiry_date") or "").strip()
+        or str(latest_rec.get("prev_expiry_date") or "").strip()
+        or str(matched_unit.get("expiry_date") or "").strip()
+    )
+    if not raw or raw in ("-", "미기재", "미정"):
+        return "-", "9999-99-99"
+    # '2027-02-00' 처럼 일자가 00인 경우 표시 및 정렬 보정
+    m_ym0 = re.match(r"^(\d{4})-(\d{2})-00$", raw)
+    if m_ym0:
+        return f"{m_ym0.group(1)}-{m_ym0.group(2)} (일 미정)", f"{m_ym0.group(1)}-{m_ym0.group(2)}-15"
+    dt = db.parse_date_safe(raw)
+    if dt:
+        iso = dt.isoformat()
+        return iso, iso
+    return raw[:14], "9999-99-98"
+
+
 def get_kakao_progress_room_groups(units: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """카톡방·재계약 진행중 또는 완료 이력이 있는 호실만 추출해 호별 최신일 순으로 묶어 반환합니다."""
+    """카톡방·재계약 진행중 또는 완료 이력이 있는 호실만 추출해 만기·퇴실일 빠른 순(및 최신일 보조)으로 반환합니다."""
     all_rows = db.list_renewals()
     if not all_rows:
         return []
@@ -1028,6 +1313,9 @@ def get_kakao_progress_room_groups(units: List[Dict[str, Any]]) -> List[Dict[str
         m_cat = re.search(r"\[구분\]\s*([^\n]+)", sms_raw)
         cat_label = m_cat.group(1).strip() if m_cat else str(latest.get("contract_type") or "진행기록")
 
+        target_date_disp, target_date_sort = _extract_target_date_and_sort_key(latest, matched)
+        lease_cmp = build_lease_comparison(matched, latest)
+
         result.append(
             {
                 "dong": dong,
@@ -1035,18 +1323,21 @@ def get_kakao_progress_room_groups(units: List[Dict[str, Any]]) -> List[Dict[str
                 "room_label": f"{dong} {room}호",
                 "tenant_name": tname,
                 "latest_date": latest_dt,
+                "target_date": target_date_disp,
+                "target_date_sort": target_date_sort,
                 "latest_sort_key": (str(latest.get("created_at") or ""), int(latest.get("id") or 0)),
                 "progress_status": prog,
                 "is_done": is_done,
                 "category_label": cat_label,
                 "needs_check_text": chk_txt,
+                "lease_cmp": lease_cmp,
                 "records": recs,
                 "unit": matched,
             }
         )
 
-    # 최근일 순(내림차순) 정렬
-    result.sort(key=lambda x: x["latest_sort_key"], reverse=True)
+    # 만기·퇴실일 빠른 순(오름차순) 정렬 (동일 시 최신 업로드일 우선)
+    result.sort(key=lambda x: (x["target_date_sort"], x["dong"], x["room"]))
     return result
 
 
@@ -1186,19 +1477,49 @@ def render_kakao_progress_page(
                     f'</div>'
                 )
 
+            lc = g.get("lease_cmp") or {}
+            diff_tone = lc.get("diff_tone", "missing")
+            if diff_tone == "changed":
+                d_bg, d_fg, d_bd = "#EFF6FF", "#1D4ED8", "#93C5FD"
+            elif diff_tone == "freeze":
+                d_bg, d_fg, d_bd = "#ECFDF5", "#047857", "#6EE7B7"
+            else:
+                d_bg, d_fg, d_bd = "#F1F5F9", "#475569", "#CBD5E1"
+            cmp_bar_html = (
+                '<div style="display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); '
+                'align-items:center; gap:8px; background:#F8FAFC; border:1px solid #E2E8F0; '
+                'border-radius:8px; padding:8px 11px; margin-bottom:8px;">'
+                '<div>'
+                '<div style="font-size:0.71rem; font-weight:700; color:#475569;">현 임차인 조건</div>'
+                f'<div style="font-size:0.84rem; font-weight:800; color:#0F172A; margin-top:1px;">{html_lib.escape(lc.get("current_full", "-"))}</div>'
+                '</div>'
+                '<div style="text-align:center;">'
+                '<div style="font-size:0.9rem; font-weight:800; color:#64748B; line-height:1;">→</div>'
+                f'<span style="display:inline-block; margin-top:3px; background:{d_bg}; color:{d_fg}; '
+                f'border:1px solid {d_bd}; border-radius:999px; padding:1px 8px; font-size:0.7rem; font-weight:800; white-space:nowrap;">'
+                f'{html_lib.escape(lc.get("diff_badge", "미기재"))}</span>'
+                '</div>'
+                '<div style="text-align:right;">'
+                '<div style="font-size:0.71rem; font-weight:700; color:#1D4ED8;">진행 중 조건</div>'
+                f'<div style="font-size:0.84rem; font-weight:800; color:#1E3A8A; margin-top:1px;">{html_lib.escape(lc.get("ongoing_full", "진행조건 미기재"))}</div>'
+                '</div>'
+                '</div>'
+            )
+
             st.markdown(
                 f'<div style="background:#FFFFFF; border:1px solid #E2E8F0; border-left:3px solid {accent}; '
                 f'border-radius:10px; padding:12px 15px; margin-bottom:6px; box-shadow:0 1px 3px rgba(0,0,0,0.05);">'
                 f'<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; '
                 f'padding-bottom:7px; margin-bottom:7px; border-bottom:1px solid #F1F5F9;">'
                 f'<div><b style="font-size:0.96rem; color:#0F172A;">{html_lib.escape(g["room_label"])}</b> '
-                f'<span style="font-weight:700; color:#475569; font-size:0.9rem;">{html_lib.escape(g["tenant_name"])}</span> '
-                f'<span style="font-size:0.76rem; color:#64748B; margin-left:4px;">({html_lib.escape(g["category_label"])})</span></div>'
+                f'<span style="font-weight:700; color:#334155; font-size:0.9rem;">{html_lib.escape(g["tenant_name"])}</span> '
+                f'<span style="font-size:0.78rem; color:#334155; margin-left:4px;">({html_lib.escape(g["category_label"])} · 만기/퇴실 {html_lib.escape(g.get("target_date", "-"))})</span></div>'
                 f'<div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">'
                 f'{phase_badge}{chk_badge}'
-                f'<span style="font-size:0.74rem; color:#64748B;">최근 {html_lib.escape(g["latest_date"])}</span>'
+                f'<span style="font-size:0.74rem; color:#475569;">업로드 {html_lib.escape(g["latest_date"])}</span>'
                 f'</div>'
                 f'</div>'
+                f'{cmp_bar_html}'
                 f'{"".join(entries_html_parts)}'
                 f'</div>',
                 unsafe_allow_html=True,
